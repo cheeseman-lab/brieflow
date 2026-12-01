@@ -18,7 +18,8 @@ if valid_dfs:
     )
 else:
     print("Warning: No valid data files found!")
-    second_obj_phenotype = pd.DataFrame()
+    # a well without objects keeps the columns of its empty tile tables
+    second_obj_phenotype = pd.concat(arr_reads)
 
 # Save the combined secondary object phenotype data
 write_parquet(second_obj_phenotype, snakemake.output[0])

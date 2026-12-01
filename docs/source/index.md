@@ -4,7 +4,7 @@ Brieflow is a [Snakemake](https://snakemake.readthedocs.io) pipeline for analyzi
 It is written to run on a Slurm cluster, and also runs on a single machine or a cloud VM.
 
 Brieflow is used together with [brieflow-analysis](https://github.com/cheeseman-lab/brieflow-analysis), a template repository that holds one screen's notebooks, configuration and run script.
-These docs describe brieflow 1.5.1, for labs and core facilities setting up a screen and for existing users moving from the Jupyter notebooks to the marimo notebooks ([What's New](whats_new.md)).
+These docs describe brieflow 1.5.2, for labs and core facilities setting up a screen and for existing users moving from the Jupyter notebooks to the marimo notebooks ([What's New](whats_new.md)).
 
 ## The pipeline at a glance
 

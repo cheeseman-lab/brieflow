@@ -40,6 +40,7 @@ import pandas as pd
 from scipy import ndimage
 from skimage import filters, morphology, measure, segmentation, feature, exposure
 from skimage.segmentation import mark_boundaries
+from lib.phenotype.custom_features import build_custom_object
 from lib.shared.segmentation_utils import load_stardist_model
 from lib.shared.segment_cellpose import (
     prepare_cellpose,
@@ -544,15 +545,25 @@ def segment_second_objs_from_config(
         second_obj_params (dict): Second-object parameters from config["phenotype"].
         nuclei_centroids (dict, optional): Cell nuclei centroids for distance calculations.
         source_masks (list, optional): Masks of the objects a derived object (``from``)
-            is built from, in config order.
+            is built from, in config order. ``from: {custom: [...]}`` passes them, with
+            the image and parents, to the object's registered ``function``.
 
     Returns:
         tuple: (second_obj_masks, cell_second_obj_table, updated_cytoplasm_masks).
     """
     if second_obj_params.get("from"):
         (operation,) = second_obj_params["from"]
+        if operation == "custom":
+            derived = build_custom_object(
+                second_obj_params["function"],
+                image,
+                cell_masks,
+                dict(zip(second_obj_params["from"]["custom"], source_masks)),
+            )
+        else:
+            derived = derive_second_objs(source_masks, cell_masks, operation)
         return _postprocess_secondary_objects(
-            derive_second_objs(source_masks, cell_masks, operation),
+            derived,
             cell_masks,
             cytoplasm_masks,
             second_obj_min_size=0,

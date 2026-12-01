@@ -194,6 +194,7 @@ SECOND_OBJS
   - `second_obj_mode`: `"segment"` (default) measures every object; `"count"` only counts spots per cell (`foci_radius`, default 3; `foci_threshold`, default 10) and adds their count, area and per-channel intensity to the cell. Use it for puncta and centrosomes.
   - `threshold_method: "cell_median_mad"` with `threshold_k` (default 5): a threshold set by each tile's noise inside cells, so a tile without objects calls few.
   - `from`: an object built from objects listed before it: `{"overlap": [a, b]}` (where they overlap), `{"touching": [a, b]}` (the whole `a` objects that overlap or border a `b`) or `{"parent_minus": [a, b]}` (each cell or nucleus without them, e.g. nucleoplasm as a baseline).
+  - `from: {"custom": [a, b]}` with `"function": my_objects`: an object built by your own function, for rules the three above do not cover. `my_objects(image, parents, sources)` gets the aligned image (channel, height, width), the cell or nucleus labels and a dict of the listed objects' labels, and returns a label mask. Like a custom feature, it must define or import every name it uses, and the config stores its source and a hash. Size filters do not apply to it.
 ```
 
 ## Merge (`3_merge.py`)

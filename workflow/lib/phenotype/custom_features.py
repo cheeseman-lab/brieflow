@@ -1,4 +1,4 @@
-"""Registration of user-defined per-cell phenotype features."""
+"""Registration of user-defined phenotype features and secondary objects."""
 
 import hashlib
 import inspect
@@ -85,24 +85,7 @@ def register_custom_features(features, second_obj_names=()):
             )
         registered.add((name, compartment))
 
-        try:
-            source = textwrap.dedent(inspect.getsource(func))
-        except (OSError, TypeError) as error:
-            raise ValueError(
-                f"Could not capture the source of custom feature '{name}'; define it "
-                "with def in a notebook cell or module"
-            ) from error
-
-        closure = inspect.getclosurevars(func)
-        closed_over = sorted(closure.globals) + sorted(closure.nonlocals)
-        if closed_over:
-            raise ValueError(
-                f"Custom feature '{name}' uses names it does not define: {closed_over}. "
-                "Only the source is carried to the workflow, so inline the values and "
-                "move any imports inside the function"
-            )
-
-        source_hash = hashlib.sha256(source.encode()).hexdigest()[:8]
+        source, source_hash = _captured_source("feature", name, func)
         definitions.append(
             {
                 "name": name,
@@ -114,6 +97,73 @@ def register_custom_features(features, second_obj_names=()):
         )
 
     return definitions
+
+
+def register_custom_object(func):
+    """Convert a function that builds a secondary object into a config-serializable definition.
+
+    Args:
+        func (callable): Takes the phenotype image (CHANNELS, I, J), the parent label
+            mask and a dict of source object name to label mask, and returns a label
+            mask of the new objects. It must define or import every name it uses.
+
+    Returns:
+        dict: Definition with name, source, and hash keys.
+
+    Raises:
+        ValueError: If the function is anonymous, closes over names it does not define,
+            or its source cannot be captured.
+    """
+    name = getattr(func, "__name__", None)
+    if name is None or not name.isidentifier():
+        raise ValueError(
+            f"A custom object must be a named function defined with def, got {func!r}"
+        )
+    source, source_hash = _captured_source("object", name, func)
+    return {"name": name, "source": source, "hash": source_hash}
+
+
+def build_custom_object(definition, image, parent_masks, source_masks):
+    """Run a registered object function and check the label mask it returns.
+
+    Args:
+        definition (dict): Definition produced by register_custom_object.
+        image (numpy.ndarray): Phenotype image (CHANNELS, I, J).
+        parent_masks (numpy.ndarray): Parent masks (cells, or nuclei without cells).
+        source_masks (dict): Source object name to label mask, in config order.
+
+    Returns:
+        numpy.ndarray: Label mask of the custom objects.
+
+    Raises:
+        ValueError: If the source does not define the named function, the function
+            fails, or it does not return an integer label mask shaped like the parents.
+    """
+    name = definition["name"]
+    namespace = {}
+    exec(definition["source"], namespace)
+    func = namespace.get(name)
+    if not callable(func):
+        raise ValueError(
+            f"Source of custom object '{name}' does not define a function named '{name}'"
+        )
+
+    try:
+        labels = np.asarray(func(image, parent_masks, source_masks))
+    except Exception as error:
+        raise ValueError(f"Custom object '{name}' failed: {error}") from error
+
+    if (
+        labels.shape != parent_masks.shape
+        or not np.issubdtype(labels.dtype, np.integer)
+        or labels.min() < 0
+    ):
+        raise ValueError(
+            f"Custom object '{name}' must return a non-negative integer label mask of "
+            f"shape {parent_masks.shape}, got {labels.dtype} of shape {labels.shape}"
+        )
+
+    return labels
 
 
 def load_custom_features(definitions, second_obj_names=()):
@@ -187,6 +237,41 @@ def _validated_compartment(name, compartment, second_obj_names=()):
         )
 
     return compartment
+
+
+def _captured_source(kind, name, func):
+    """Capture a self-contained function's source and its short hash.
+
+    Args:
+        kind (str): What the function defines ("feature" or "object"), for messages.
+        name (str): Name of the function.
+        func (callable): Function to capture.
+
+    Returns:
+        tuple: (source, source_hash).
+
+    Raises:
+        ValueError: If the source cannot be captured, or the function closes over names
+            it does not define.
+    """
+    try:
+        source = textwrap.dedent(inspect.getsource(func))
+    except (OSError, TypeError) as error:
+        raise ValueError(
+            f"Could not capture the source of custom {kind} '{name}'; define it "
+            "with def in a notebook cell or module"
+        ) from error
+
+    closure = inspect.getclosurevars(func)
+    closed_over = sorted(closure.globals) + sorted(closure.nonlocals)
+    if closed_over:
+        raise ValueError(
+            f"Custom {kind} '{name}' uses names it does not define: {closed_over}. "
+            "Only the source is carried to the workflow, so inline the values and "
+            "move any imports inside the function"
+        )
+
+    return source, hashlib.sha256(source.encode()).hexdigest()[:8]
 
 
 def _checked_feature(name, func):

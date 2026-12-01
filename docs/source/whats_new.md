@@ -1,7 +1,25 @@
 # What's New
 
-Brieflow 1.5.1 is the release these docs describe.
+Brieflow 1.5.2 is the release these docs describe.
 Each release's full list of changes, with the pull request behind each, is in its [release notes](https://github.com/cheeseman-lab/brieflow/releases).
+
+## 1.5.2
+
+Secondary objects for puncta and subcellular structures, and faster Slurm submission; the [1.5.2 release notes](https://github.com/cheeseman-lab/brieflow/releases/tag/v1.5.2) list every change.
+
+### Main changes
+
+- **Named secondary objects.** `SECOND_OBJS` in the phenotype notebook defines several objects, each with its own channel and settings. Every column of an object starts with its name, and each name is its own compartment in aggregate. See [Notebook Parameters](notebook_parameters.md).
+- **Counting spots.** An object with `second_obj_mode: count` counts spots per cell instead of measuring each one, for puncta and centrosomes.
+- **A noise-relative threshold.** `threshold_method: cell_median_mad` cuts at the in-cell median plus `threshold_k` robust standard deviations. It is an option, not a default.
+- **Objects built from objects.** `from` derives an object where others overlap, where they touch inside the same cell or nucleus, or as each parent without them (for example nucleoplasm as a baseline). `from: custom` runs your own function for any other rule.
+- **Nuclei as parents.** With `SEGMENT_CELLS = False`, secondary objects are assigned to nuclei.
+- **Wells without objects.** A well where an object is absent keeps that object's columns, empty, so the other wells keep them when wells are pooled.
+- **Faster Slurm submission.** `snakemake-executor-plugin-slurm` 2.8.0 no longer waits 5 s before each submission, so short jobs fill the allowed job count. It comes with numpy 2.4.5 and pandas 2.3.3.
+
+### Upgrading from 1.5.1
+
+Start screens fresh on 1.5.2; outputs from earlier versions are not reused. Rebuild the conda environment, since numpy, pandas and the Slurm plugin change version.
 
 ## 1.5.1
 

@@ -24,10 +24,9 @@ for name, second_objs_fp in zip(snakemake.params.second_obj_names, snakemake.inp
     second_objs_df = validate_dtypes(read_parquet(second_objs_fp))
     print(f"  {name}: {len(second_objs_df)} rows")
 
-    # This table is one well's; a well without objects is legal and NaN-filled downstream
+    # A well without objects keeps its feature columns, NaN-filled like any numeric feature
     if second_objs_df.empty:
-        print(f"  {name}: no objects in this well, skipping")
-        continue
+        second_objs_df = second_objs_df.astype(float)
 
     # Filter secondary objects to matching plate/well
     second_objs_filtered = second_objs_df[

@@ -59,12 +59,19 @@ name = wc.get("second_obj", "second_obj")
 object_features = load_custom_features(
     snakemake.params.custom_features, snakemake.params.second_obj_names
 ).get(name)
-if object_features and len(second_obj_phenotype):
-    custom_df = extract_features_bare(
-        data_phenotype, second_obj_masks, features=object_features, multichannel=True
-    ).rename(columns=lambda c: c.replace(f"{name}_custom_", "second_obj_custom_", 1))
+if object_features:
+    custom_df = pd.DataFrame(columns=["label", *object_features])
+    if len(second_obj_phenotype):
+        custom_df = extract_features_bare(
+            data_phenotype,
+            second_obj_masks,
+            features=object_features,
+            multichannel=True,
+        )
     second_obj_phenotype = second_obj_phenotype.merge(
-        custom_df.rename(columns={"label": "second_obj_id"}),
+        custom_df.rename(
+            columns=lambda c: c.replace(f"{name}_custom_", "second_obj_custom_", 1)
+        ).rename(columns={"label": "second_obj_id"}),
         on="second_obj_id",
         how="left",
     )

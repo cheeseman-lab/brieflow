@@ -25,6 +25,16 @@ from lib.shared.file_utils import add_wildcard_columns
 from lib.shared.log_filter import log_ndi
 from lib.phenotype.constants import DEFAULT_METADATA_COLS
 
+SECOND_OBJ_MAPPING_COLUMNS = [
+    "second_obj_id",
+    "second_obj_area",
+    "second_obj_diameter",
+    "distance_to_nucleus",
+    "nearest_nucleus_id",
+    "cell_id",
+    "overlap_ratio",
+]
+
 
 def extract_phenotype_second_objs(
     data_phenotype,
@@ -51,10 +61,20 @@ def extract_phenotype_second_objs(
     Returns:
         pandas.DataFrame: DataFrame containing extracted phenotype features for each secondary object.
     """
-    # If secondary objects are empty, return an empty DataFrame
+    # An empty tile measures a placeholder object so its zero-row table keeps every column
     if np.sum(second_objs) == 0:
         print("No secondary objects found for feature extraction.")
-        return pd.DataFrame(columns=["second_obj_id", "cell_id"])
+        placeholder = np.zeros_like(second_objs)
+        placeholder[:8, :8] = 1
+        return extract_phenotype_second_objs(
+            data_phenotype,
+            placeholder,
+            wildcards,
+            pd.DataFrame(columns=SECOND_OBJ_MAPPING_COLUMNS),
+            second_obj_channels,
+            foci_channel,
+            channel_names,
+        )
 
     # Check if all channels should be used
     if second_obj_channels == "all":

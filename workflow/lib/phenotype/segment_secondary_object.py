@@ -665,17 +665,23 @@ def derive_second_objs(source_masks, parent_masks, operation):
             connected patch; ``parent_minus`` keeps each parent minus the union of the
             sources, one object per parent labeled as the parent; ``touching`` keeps the
             whole objects of the first source that overlap or border (edge or corner) an
-            object of any other source.
+            object of any other source in the same parent.
 
     Returns:
         numpy.ndarray: Label mask of the derived objects.
     """
     if operation == "touching":
         kept, *others = source_masks
-        near = ndimage.binary_dilation(
-            np.any([mask > 0 for mask in others], axis=0), structure=np.ones((3, 3))
-        )
-        return np.where(np.isin(kept, np.unique(kept[near & (kept > 0)])), kept, 0)
+        partner = np.pad(np.any([mask > 0 for mask in others], axis=0), 1)
+        parents = np.pad(parent_masks, 1)
+        height, width = kept.shape
+        contact = np.zeros(kept.shape, dtype=bool)
+        for dy in (0, 1, 2):
+            for dx in (0, 1, 2):
+                window = (slice(dy, dy + height), slice(dx, dx + width))
+                contact |= partner[window] & (parents[window] == parent_masks)
+        contact &= (kept > 0) & (parent_masks > 0)
+        return np.where(np.isin(kept, np.unique(kept[contact])), kept, 0)
     inside = np.stack([mask > 0 for mask in source_masks])
     if operation == "overlap":
         return measure.label(inside.all(axis=0))

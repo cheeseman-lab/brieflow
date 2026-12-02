@@ -93,6 +93,8 @@ print(f"Processing data in {num_batches} batch(es), ~{chunk_size} rows per batch
 
 # Initialize outputs
 scan_cols = cell_data.columns.get_indexer(existing_metadata_cols + feature_cols)
+if (scan_cols < 0).any():
+    raise KeyError("harmonized columns missing from the filtered cells")
 batch_rows, batch_metadata, batch_features = [], [], []
 
 # Construct medians come from the center-scaled cells after the loop, not accumulators

@@ -10,6 +10,22 @@ SECOND_OBJ_DETECTION = config.get("phenotype", {}).get("second_obj_detection", F
 _agg_well_expand = ["row", "col"] if IMG_FMT == "zarr" else []
 
 
+# (plate, well) pairs listed for a combo, in the aggregate combo table's row order
+def _combo_plate_wells(wildcards):
+    return [
+        (row.plate, row.well)
+        for row in aggregate_wildcard_combos.astype(str).itertuples()
+        if (row.cell_class, row.channel_combo, row.compartment_combo)
+        == (
+            wildcards.cell_class,
+            wildcards.channel_combo,
+            get_compartment_combo(
+                wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
+            ),
+        )
+    ]
+
+
 if SECOND_OBJ_DETECTION:
     rule aggregate_cells_second_objs:
         input:
@@ -76,18 +92,7 @@ rule split_datasets:
         compartment_combo=lambda wildcards: get_compartment_combo(
             wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
         ),
-        plate_wells=lambda wildcards: [
-            (row.plate, row.well)
-            for row in aggregate_wildcard_combos.astype(str).itertuples()
-            if (row.cell_class, row.channel_combo, row.compartment_combo)
-            == (
-                wildcards.cell_class,
-                wildcards.channel_combo,
-                get_compartment_combo(
-                    wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
-                ),
-            )
-        ],
+        plate_wells=_combo_plate_wells,
         second_obj_names=list(SECOND_OBJS) if SECOND_OBJ_DETECTION else [],
     script:
         "../scripts/aggregate/split_datasets.py"
@@ -112,6 +117,7 @@ rule filter:
         perturbation_id_col=config.get("aggregate", {}).get("perturbation_id_col"),
         control_key=config.get("aggregate", {}).get("control_key"),
         batch_cols=config.get("aggregate", {}).get("batch_cols", ["plate", "well"]),
+        plate_wells=_combo_plate_wells,
         drop_cols_threshold=config.get("aggregate", {}).get("drop_cols_threshold", 0.1),
         drop_rows_threshold=config.get("aggregate", {}).get("drop_rows_threshold", 0.01),
         impute=config.get("aggregate", {}).get("impute", True),
@@ -466,6 +472,19 @@ rule format_singlecell_anndata:
         perturbation_name_col=config["aggregate"]["perturbation_name_col"],
         channel_names=config.get("phenotype", {}).get("channel_names"),
         channel_combo="{channel_combo}",
+        well_order=lambda wildcards: list(
+            dict.fromkeys(
+                (row.cell_class, row.plate, row.well)
+                for row in aggregate_wildcard_combos.astype(str).itertuples()
+                if (row.channel_combo, row.compartment_combo)
+                == (
+                    wildcards.channel_combo,
+                    get_compartment_combo(
+                        wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
+                    ),
+                )
+            )
+        ),
     script:
         "../scripts/aggregate/format_singlecell_anndata.py"
 

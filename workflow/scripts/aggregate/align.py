@@ -63,6 +63,8 @@ kept_metadata_cols, kept_feature_cols, _pool_report = harmonize_cell_data(
     drop_cols_threshold=snakemake.params.get("drop_cols_threshold"),
 )
 scan_cols = cell_data.columns.get_indexer(kept_metadata_cols + kept_feature_cols)
+if (scan_cols < 0).any():
+    raise KeyError("harmonized columns missing from the filtered cells")
 
 # load sample df
 sample_df = cell_data.iloc[random_indices, scan_cols]
@@ -118,7 +120,9 @@ for i, indices in enumerate(subset_indices):
     # CALCULATE PERTURBATION SCORE
     subset_df["perturbation_score"] = np.nan
     subset_df["perturbation_auc"] = np.nan
-    metadata_cols += ["perturbation_score", "perturbation_auc"]
+    # 1.5.2 extended metadata_cols in every batch, duplicating these columns from batch 2 on
+    if "perturbation_score" not in metadata_cols:
+        metadata_cols += ["perturbation_score", "perturbation_auc"]
     if not snakemake.params.skip_perturbation_score:
         perturbation_score(
             subset_df,
@@ -160,6 +164,12 @@ for i, indices in enumerate(subset_indices):
     )
 
     feature_columns = [f"PC_{j}" for j in range(features.shape[1])]
+    # 1.5.2's parquet writer refused a batch whose TVN kept a different number of components
+    if aligned_features and len(feature_columns) != aligned_features[0].shape[1]:
+        raise ValueError(
+            f"TVN kept {len(feature_columns)} components in batch {i + 1} and "
+            f"{aligned_features[0].shape[1]} in batch 1"
+        )
     aligned_rows.append(indices[complete])
     aligned_metadata.append(metadata.reset_index(drop=True))
     aligned_features.append(pd.DataFrame(features, columns=feature_columns))

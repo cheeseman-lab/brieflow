@@ -17,7 +17,7 @@ import pyarrow.parquet as pq
 from sklearn.impute import KNNImputer
 from sklearn.neighbors import LocalOutlierFactor
 
-from lib.aggregate.cell_data_utils import is_reserved_metadata_col
+from lib.aggregate.cell_data_utils import is_reserved_metadata_col, stack_tables
 from lib.shared.parquet_io import pool_dataset
 
 
@@ -25,33 +25,46 @@ def filter_by_well(
     metadata: pd.DataFrame,
     features: pd.DataFrame,
     batch_cols: list[str],
+    wells: list[tuple] | None = None,
     **filter_kwargs,
-) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, list[str]]]:
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, list[str]], dict[str, dict]]:
     """Filter each well's cells on their own, as brieflow 1.5.2 filtered each well's file, then stack the wells.
 
     Args:
         metadata (pd.DataFrame): Cell metadata, row-aligned with features.
         features (pd.DataFrame): Cell features.
         batch_cols (list[str]): Columns whose values name one well.
+        wells (list[tuple] | None): The wells to stack, as batch_cols values, in the order
+            1.5.2 pooled their files; a listed well without cells adds an empty table, as
+            1.5.2 wrote one. None stacks the wells present, in order of appearance.
         **filter_kwargs: filter_queries, perturbation_name_col, drop_cols_threshold,
             drop_rows_threshold, impute, channel_names and contamination, as filter_well takes them.
 
     Returns:
-        tuple: (metadata, features, dropped_by_well). The wells are stacked in input order as
-            pd.concat stacks per-well tables: features hold every column some well kept, missing in
-            the rows of a well that dropped it. Metadata has the dtypes a parquet round trip of
-            each well's table gives, as 1.5.2's readers saw them. dropped_by_well maps each well
-            with cells left ("_"-joined batch_cols values) to the stacked features it dropped,
-            when it dropped any.
+        tuple: (metadata, features, dropped_by_well, empty_wells). The wells are stacked in
+            that order as stack_tables stacks per-well tables: features hold every column some
+            well kept, missing in the rows of a well that dropped it. Metadata has the dtypes a
+            parquet round trip of each well's table gives, as 1.5.2's readers saw them.
+            dropped_by_well maps each well with cells left ("_"-joined batch_cols values) to
+            the stacked features it dropped, when it dropped any. empty_wells maps each well
+            left without cells to the "columns" and "dtypes" of the empty file 1.5.2 wrote.
     """
+    positions = {
+        tuple(map(str, well if isinstance(well, tuple) else (well,))): rows
+        for well, rows in metadata.groupby(batch_cols, sort=False).indices.items()
+    }
+    if wells is None:
+        wells = sorted(positions, key=lambda well: positions[well][0])
+    wells = list(dict.fromkeys(tuple(map(str, well)) for well in wells))
+
     well_names, well_metadata, well_features = [], [], []
-    wells = metadata.groupby(batch_cols, sort=False).indices
-    for well, positions in sorted(wells.items(), key=lambda item: item[1][0]):
-        well_name = "_".join(map(str, well if isinstance(well, tuple) else (well,)))
+    for well in wells:
+        well_name = "_".join(well)
         print(f"Filtering well {well_name}")
+        rows = positions.get(well, [])
         metadata_well, features_well = filter_well(
-            metadata.iloc[positions].reset_index(drop=True),
-            features.iloc[positions].reset_index(drop=True),
+            metadata.iloc[rows].reset_index(drop=True),
+            features.iloc[rows].reset_index(drop=True),
             **filter_kwargs,
         )
         # parquet stores an object column of booleans without missing values as bool
@@ -63,16 +76,23 @@ def filter_by_well(
         well_features.append(features_well)
 
     if not well_metadata:
-        return metadata, features, {}
-    features = pd.concat(well_features, ignore_index=True)
-    dropped_by_well = {}
+        return metadata.iloc[:0], features.iloc[:0], {}, {}
+    features = stack_tables(well_features)
+    dropped_by_well, empty_wells = {}, {}
     for well_name, metadata_well, features_well in zip(
         well_names, well_metadata, well_features
     ):
+        if len(metadata_well) == 0:
+            dtypes = pd.concat([metadata_well.dtypes, features_well.dtypes])
+            empty_wells[well_name] = {
+                "columns": list(dtypes.index),
+                "dtypes": dtypes.astype(str).tolist(),
+            }
+            continue
         dropped = [col for col in features.columns if col not in features_well.columns]
-        if dropped and len(metadata_well) > 0:
+        if dropped:
             dropped_by_well[well_name] = dropped
-    return pd.concat(well_metadata, ignore_index=True), features, dropped_by_well
+    return stack_tables(well_metadata), features, dropped_by_well, empty_wells
 
 
 def filter_well(

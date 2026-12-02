@@ -163,6 +163,28 @@ def plate_well_order(table):
     return keys.sort_values(["plate", "row", "number"], kind="stable").index.to_numpy()
 
 
+def stack_tables(tables):
+    """Stack per-well tables as pd.concat does, a table without rows adding only its columns.
+
+    pd.concat sets each stacked dtype from every table, rows or not, so an empty well's object
+    column turns a bool column into object; here only tables with rows set the dtypes, as 1.5.2's
+    feature table and align read only the wells with cells.
+
+    Args:
+        tables (list[pd.DataFrame]): Per-well tables in pooling order; at least one.
+
+    Returns:
+        pd.DataFrame: Every table's rows, the columns in order of first appearance, missing
+            values where a table lacks a column.
+    """
+    columns = list(dict.fromkeys(col for table in tables for col in table.columns))
+    filled = [table for table in tables if len(table)]
+    stacked = pd.concat(filled, ignore_index=True) if filled else tables[0].iloc[:0]
+    if list(stacked.columns) != columns:
+        stacked = stacked.reindex(columns=columns)
+    return stacked
+
+
 RESERVED_METADATA_PREFIXES = ("offset_",)
 # per-cell segmentation records (secondary object labels, nuclei count); not features
 RESERVED_METADATA_COLS = ("second_obj_ids", "num_nuclei")

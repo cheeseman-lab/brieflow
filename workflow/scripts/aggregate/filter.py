@@ -24,11 +24,12 @@ metadata_cols = load_metadata_cols(
 metadata, features = split_cell_data(to_cell_data(combo_cells), metadata_cols)
 del combo_cells
 
-# Filter each plate/well on its own cells, as 1.5.2 filtered each well's file
-metadata, features, dropped_by_well = filter_by_well(
+# Filter each plate/well on its own cells; stack the wells in combo-table order, as 1.5.2 pooled them
+metadata, features, dropped_by_well, empty_wells = filter_by_well(
     metadata,
     features,
     ["plate", "well"],
+    wells=snakemake.params.plate_wells,
     filter_queries=snakemake.params.filter_queries,
     perturbation_name_col=snakemake.params.perturbation_name_col,
     drop_cols_threshold=snakemake.params.drop_cols_threshold,
@@ -46,8 +47,10 @@ filtered = to_anndata(
     snakemake.params.perturbation_id_col,
     snakemake.params.control_key,
     snakemake.params.batch_cols,
+    sort_wells=False,
 )
 del metadata, features
 filtered.uns["brieflow"]["dropped_by_well"] = dropped_by_well
+filtered.uns["brieflow"]["empty_wells"] = empty_wells
 print(f"Filtered object: {filtered.n_obs} cells x {filtered.n_vars} features")
 mt.io.write(filtered, snakemake.output[0])

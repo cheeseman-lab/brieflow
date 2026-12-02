@@ -28,6 +28,7 @@ def to_anndata(
     perturbation_id_col: str | None,
     control_key: str,
     batch_cols: list[str],
+    sort_wells: bool = True,
 ) -> ad.AnnData:
     """Build a stamped single-cell AnnData from brieflow's metadata and feature tables.
 
@@ -39,14 +40,16 @@ def to_anndata(
             omitted when None.
         control_key (str | list): Control identifier, matched as prepare_alignment_data does.
         batch_cols (list[str]): Columns joined with "_" into Metadata_Batch.
+        sort_wells (bool): Order the cells by plate, well, then input order; False keeps the
+            input order.
 
     Returns:
-        ad.AnnData: Cells ordered by plate, well, then input order, X the features as float64,
+        ad.AnnData: Cells in that order, X the features as float64,
             obs every metadata column plus Metadata_Plate, Metadata_Well, Metadata_Gene,
             Metadata_sgRNA, Metadata_Control_Type, Metadata_Control, Metadata_Batch and
             Metadata_Label, stamped at object resolution with feature_kind "measurement".
     """
-    order = plate_well_order(metadata)
+    order = plate_well_order(metadata) if sort_wells else np.arange(len(metadata))
     if not np.array_equal(order, np.arange(len(order))):
         metadata = metadata.iloc[order]
         features = features.iloc[order]
@@ -163,6 +166,39 @@ def to_cell_data(adata: ad.AnnData, rep: str | None = None) -> pd.DataFrame:
         pd.DataFrame: Metadata and feature columns side by side, sharing to_tables' memory.
     """
     return pd.concat(to_tables(adata, rep), axis=1, copy=False)
+
+
+def to_well_tables(adata: ad.AnnData, wells: list[tuple]) -> list[pd.DataFrame]:
+    """Recover the per-well tables brieflow 1.5.2's filter wrote, from a filtered object.
+
+    Args:
+        adata (ad.AnnData): Object written by filter, with uns["brieflow"]["dropped_by_well"]
+            and uns["brieflow"]["empty_wells"].
+        wells (list[tuple]): (plate, well) pairs; a well without cells gives a table without
+            rows, with the columns and dtypes of the empty file 1.5.2 wrote for it.
+
+    Returns:
+        list[pd.DataFrame]: One table per listed well, metadata then features, without the
+            features that well dropped.
+    """
+    cell_data = to_cell_data(adata)
+    dropped_by_well = adata.uns["brieflow"].get("dropped_by_well", {})
+    empty_wells = adata.uns["brieflow"].get("empty_wells", {})
+    names = (
+        cell_data["plate"].astype(str) + "_" + cell_data["well"].astype(str)
+    ).to_numpy()
+    positions = pd.Series(np.arange(len(names))).groupby(names).indices
+    tables = []
+    for plate, well in wells:
+        name = f"{plate}_{well}"
+        if name in empty_wells:
+            schema = zip(empty_wells[name]["columns"], empty_wells[name]["dtypes"])
+            tables.append(pd.DataFrame({c: pd.Series(dtype=d) for c, d in schema}))
+            continue
+        dropped = list(dropped_by_well.get(name, []))
+        rows = positions.get(name, np.array([], dtype=int))
+        tables.append(cell_data.iloc[rows].drop(columns=dropped).reset_index(drop=True))
+    return tables
 
 
 def from_tables(

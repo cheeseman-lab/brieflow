@@ -5,7 +5,7 @@ import pandas as pd
 import anndata as ad
 import mantispy as mt
 
-from lib.aggregate.anndata_io import to_cell_data
+from lib.aggregate.anndata_io import to_well_tables
 from lib.aggregate.cell_data_utils import (
     load_metadata_cols,
     control_mask,
@@ -62,16 +62,23 @@ STAGE_DROP_COLS = {"x_pos_phenotype", "y_pos_phenotype", "x_pos_sbs", "y_pos_sbs
 # Load metadata cols from TSV + optional classifier cols
 metadata_cols = load_metadata_cols(metadata_cols_fp, use_classifier)
 
-# Load and concatenate the filtered objects (one per cell_class), each read as its wells' filtered tables
-# concatenated. These are RAW features (pre-centerscale_on_controls).
+# Concatenate the wells' filtered tables (RAW features, pre-centerscale_on_controls) in combo-table order, as 1.5.2 did
 print("Loading filtered objects...")
-dfs = []
-for path in snakemake.input.filtered_paths:
-    df = to_cell_data(mt.io.read(path))
-    dfs.append(df)
-    print(f"  {path}: {df.shape}")
+well_order = [tuple(key) for key in snakemake.params.well_order]
+cell_classes = list(dict.fromkeys(cell_class for cell_class, _, _ in well_order))
+well_tables = {}
+for cell_class, path in zip(cell_classes, snakemake.input.filtered_paths):
+    wells = [
+        (plate, well)
+        for key_class, plate, well in well_order
+        if key_class == cell_class
+    ]
+    for (plate, well), table in zip(wells, to_well_tables(mt.io.read(path), wells)):
+        well_tables[(cell_class, plate, well)] = table
+        print(f"  {cell_class} {plate} {well}: {table.shape}")
 
-df = pd.concat(dfs, ignore_index=True)
+df = pd.concat([well_tables[key] for key in well_order], ignore_index=True)
+del well_tables
 print(f"Combined shape: {df.shape}")
 
 # Apply merge-dataset renames before splitting metadata/features. This must

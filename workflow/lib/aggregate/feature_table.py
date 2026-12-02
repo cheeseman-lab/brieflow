@@ -10,9 +10,8 @@ import mantispy as mt
 import numpy as np
 import pandas as pd
 
-from lib.aggregate.align import prepare_alignment_data
 from lib.aggregate.anndata_io import from_tables, to_metadata
-from lib.aggregate.cell_data_utils import split_cell_data
+from lib.aggregate.cell_data_utils import prepare_alignment_data, split_cell_data
 from lib.aggregate.filter import WELL_COLS, harmonize_cell_data
 
 NORMALIZE_METHODS = {"standard": "standardize", "mad": "mad_robustize"}

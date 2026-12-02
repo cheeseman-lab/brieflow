@@ -1,338 +1,206 @@
-"""This module provides functions for data preparation, PCA analysis, and normalization.
+"""Align the filtered cells: perturbation score, per-well scaling, PCA and TVN, through mantispy.
 
-It includes utilities for aligning data, performing PCA transformations, and applying
-typical variation normalization (TVN) on embeddings based on control perturbation units.
+Available functions:
+- align_cells: Score, scale, reduce and align the filtered cells with mantispy and scanpy
+- perturbation_scores: Each cell's perturbation score and its gene's AUC
+- fit_pca: scanpy's PCA, keeping the components 1.5.2's variance_or_ncomp kept
 """
 
+import anndata as ad
+import mantispy as mt
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
-from sklearn.preprocessing import StandardScaler
-from sklearn.decomposition import PCA
-from scipy import linalg
+import scanpy as sc
 
-from lib.aggregate.cell_data_utils import control_mask
+from lib.aggregate.anndata_io import from_tables, to_metadata
+from lib.aggregate.cell_data_utils import prepare_alignment_data, split_cell_data
+from lib.aggregate.filter import WELL_COLS, harmonize_cell_data
 
-
-def prepare_alignment_data(
-    metadata, features, batch_cols, pert_col, control_key, pert_id_col
-):
-    """Prepare batch values and split metadata and feature DataFrames.
-
-    Args:
-        metadata (pd.DataFrame): Input DataFrame containing metadata.
-        features (pd.DataFrame): DataFrame containing feature data.
-        batch_cols (list): List of column names used to generate batch values.
-        pert_col (str): Column name representing perturbation labels.
-        control_key (str | list): Key for identifying control samples in the metadata.
-        pert_id_col (str): Column name for perturbation IDs.
-
-    Returns:
-        tuple: metadata (pd.DataFrame), features (numpy.ndarray)
-    """
-    metadata = metadata.copy()
-
-    # Create batch values
-    batch_values = metadata[batch_cols[0]].astype(str)
-    for col in batch_cols[1:]:
-        batch_values = batch_values + "_" + metadata[col].astype(str)
-
-    # Add batch values to metadata
-    metadata["batch_values"] = batch_values
-
-    # Add unique number suffix to perturbation names based on pert_id_col
-    if control_key is not None and pert_col is not None and pert_id_col is not None:
-        mask = control_mask(metadata[pert_col], control_key, match="startswith")
-        metadata.loc[mask, pert_col] = (
-            metadata.loc[mask, pert_col].astype(str)
-            + "_"
-            + metadata.loc[mask, pert_id_col].astype(str)
-        )
-
-    # Extract feature data
-    features = features.to_numpy()
-
-    return metadata, features
+# 1.5.2 scored a gene from 100 cells counting its equal-sized control sample, with 10 folds
+# from 200 such cells and 5 below; mantispy counts the gene's own cells and takes one fold count
+PERTURBATION_SCORE_ARGS = {"n_features": 200, "n_folds": 10, "min_cells": 50}
+SCORE_COLS = ["perturbation_score", "perturbation_auc"]
 
 
-def pca_variance_plot(features, variance_threshold=0.95, random_state=42):
-    """Perform PCA analysis and create an explained variance plot.
-
-    Args:
-        features (np.ndarray): Array containing feature data to be analyzed.
-        variance_threshold (float): Cumulative variance threshold. Defaults to 0.95.
-        random_state (int): Random seed for reproducibility.
-
-    Returns:
-        tuple: A tuple containing:
-            - n_components (int): Number of components needed to reach the variance threshold.
-            - fig (matplotlib.figure.Figure): Figure object for the explained variance plot.
-    """
-    # Copy and scale data
-    features = features.copy()
-    features = centerscale_by_batch(features)
-
-    # Initialize and fit PCA
-    pca = PCA(random_state=random_state)
-    pca_transformed = pca.fit_transform(features)
-
-    # Create DataFrame with PCA results
-    n_components_total = pca_transformed.shape[1]
-    pca_df = pd.DataFrame(
-        pca_transformed,
-        columns=[f"pca_{n}" for n in range(n_components_total)],
-    )
-
-    # Find number of components needed for threshold
-    cumsum = pca.explained_variance_ratio_.cumsum()
-    n_components = np.argwhere(cumsum >= variance_threshold)[0][0] + 1
-
-    # Create variance plot
-    fig, ax = plt.subplots(figsize=(10, 6))
-    ax.plot(cumsum, "-")
-    ax.axhline(
-        variance_threshold,
-        linestyle="--",
-        color="red",
-        label=f"{variance_threshold * 100}% Threshold",
-    )
-    ax.axvline(n_components, linestyle="--", color="blue", label=f"n={n_components}")
-    ax.set_ylabel("Cumulative fraction of variance explained")
-    ax.set_xlabel("Number of principal components included")
-    ax.set_title("PCA Explained Variance Ratio")
-    ax.grid(True)
-    ax.legend()
-
-    return n_components, fig
-
-
-def embed_by_pca(
-    features: np.ndarray,
-    metadata: pd.DataFrame = None,
-    variance_or_ncomp=128,
-    batch_col: str | None = None,
-) -> np.ndarray:
-    """Embed the whole input data using principal component analysis (PCA).
-
-    Note that we explicitly center & scale the data (by batch) before an embedding operation with `PCA`.
-    Centering and scaling is done by batch if `batch_col` is not None, and on the whole data otherwise.
-    Also note that `PCA` transformer also does mean-centering on the whole data prior to the PCA operation.
-
-    Args:
-        features (np.ndarray): Features to transform
-        metadata (pd.DataFrame): Metadata. Defaults to None.
-        variance_or_ncomp (float, optional): Variance or number of components to keep after PCA.
-            Defaults to 128 (n_components). If between 0 and 1, select the number of components such that
-            the amount of variance that needs to be explained is greater than the percentage specified.
-            If 1, a single component is kept, and if None, all components are kept.
-        batch_col (str, optional): Column name for batch information. Defaults to None.
-
-    Returns:
-        np.ndarray: Transformed data using PCA.
-    """
-    features = centerscale_by_batch(features, metadata, batch_col)
-    if features.shape[0] > 50000:
-        sample = features[:50000]
-        pca = PCA(n_components=variance_or_ncomp).fit(sample)
-        features = pca.transform(features)
-    else:
-        features = PCA(n_components=variance_or_ncomp).fit_transform(features)
-    return features
-
-
-def tvn_on_controls(
-    embeddings: np.ndarray,
-    metadata: pd.DataFrame,
-    pert_col: str,
+def align_cells(
+    adata: ad.AnnData,
+    *,
+    perturbation_name_col: str,
+    perturbation_id_col: str | None,
     control_key: str | list,
-    batch_col: str | None = None,
-    control_col: str | None = None,
-) -> np.ndarray:
-    """Apply TVN (Typical Variation Normalization) to the data based on the control perturbation units.
-
-    Note that the data is first centered and scaled based on the control units.
-
-    Args:
-        embeddings (np.ndarray): The embeddings to be normalized.
-        metadata (pd.DataFrame): The metadata containing information about the samples.
-        pert_col (str): The column name in the metadata DataFrame that represents the perturbation labels.
-        control_key (str | list): The control perturbation label.
-        batch_col (str, optional): Column name in the metadata DataFrame representing the batch labels
-            to be used for CORAL normalization. Defaults to None.
-        control_col (str, optional): Column name to use for identifying control cells.
-            When None, uses pert_col. Useful when aggregating by barcode but controls
-            are identified by gene name in a different column. Defaults to None.
-
-    Returns:
-        np.ndarray: The normalized embeddings.
-    """
-    lookup_col = control_col if control_col is not None else pert_col
-    ctrl_ind = control_mask(
-        metadata[lookup_col], control_key, match="startswith"
-    ).to_list()
-    n_controls = sum(ctrl_ind)
-    if n_controls == 0:
-        print("Warning: no control cells found, skipping TVN normalization")
-        return embeddings
-    embeddings = centerscale_on_controls(
-        embeddings, metadata, pert_col, control_key, control_col=lookup_col
-    )
-    embeddings = PCA().fit(embeddings[ctrl_ind]).transform(embeddings)
-    embeddings = centerscale_on_controls(
-        embeddings, metadata, pert_col, control_key, batch_col, control_col=lookup_col
-    )
-    target_cov = np.cov(embeddings[ctrl_ind], rowvar=False, ddof=1) + 0.5 * np.eye(
-        embeddings.shape[1]
-    )
-    if batch_col is not None:
-        # Pre-compute target matrix power once (expensive operation)
-        target_cov_sqrt = linalg.fractional_matrix_power(target_cov, 0.5)
-        batches = metadata[batch_col].unique()
-        for batch in batches:
-            batch_ind = metadata[batch_col] == batch
-            batch_control_ind = (
-                batch_ind
-                & control_mask(
-                    metadata[lookup_col], control_key, match="startswith"
-                ).to_list()
-            )
-            n_controls = np.sum(batch_control_ind)
-            if n_controls < embeddings.shape[1]:
-                print(
-                    f"Warning: batch {batch} has {n_controls} control cells "
-                    f"(< {embeddings.shape[1]} features), skipping CORAL for this batch"
-                )
-                continue
-            source_cov = np.cov(
-                embeddings[batch_control_ind], rowvar=False, ddof=1
-            ) + 0.5 * np.eye(embeddings.shape[1])
-            source_cov_inv_sqrt = linalg.fractional_matrix_power(source_cov, -0.5)
-            if not np.all(np.isfinite(source_cov_inv_sqrt)):
-                print(
-                    f"Warning: batch {batch} has singular covariance matrix, "
-                    f"skipping CORAL for this batch"
-                )
-                continue
-            embeddings[batch_ind] = np.matmul(
-                embeddings[batch_ind], source_cov_inv_sqrt
-            )
-            embeddings[batch_ind] = np.matmul(embeddings[batch_ind], target_cov_sqrt)
-    return embeddings
-
-
-def centerscale_by_batch(
-    features: np.ndarray, metadata: pd.DataFrame = None, batch_col: str | None = None
-) -> np.ndarray:
-    """Center and scale the input features by each batch. Not using any controls at all.
-
-    We are using this prior to embedding high-dimensional data with PCA.
+    metadata_cols: list[str],
+    batch_cols: list[str],
+    variance_or_ncomp: float | int | None,
+    tvn_batch_correction: bool,
+    skip_perturbation_score: bool,
+    drop_cols_threshold: float | None = None,
+) -> ad.AnnData:
+    """Score, scale, reduce and align the filtered cells, in the order of brieflow 1.5.2's align.
 
     Args:
-        features (np.ndarray): Input features to be centered and scaled.
-        metadata (pd.DataFrame): Metadata information for the input features.
-        batch_col (str): Name of the column in metadata that contains batch information.
+        adata (ad.AnnData): Cells written by filter, with at least one row.
+        perturbation_name_col (str): Column naming the perturbed gene.
+        perturbation_id_col (str | None): Column naming the construct; when set, controls are
+            renamed "<name>_<id>" in the metadata.
+        control_key (str | list): Control identifier, as prepare_alignment_data matches it.
+        metadata_cols (list[str]): Metadata column names (load_metadata_cols).
+        batch_cols (list[str]): Columns joined into the batch_values metadata column.
+        variance_or_ncomp (float | int | None): PCA components to keep (fit_pca).
+        tvn_batch_correction (bool): Align each Metadata_Batch's controls onto the pooled
+            controls (TVN with CORAL); False fits one TVN on the pooled controls.
+        skip_perturbation_score (bool): Leave perturbation_score and perturbation_auc missing.
+        drop_cols_threshold (float | None): Pool-level NaN fraction at or above which a
+            feature is dropped (harmonize_cell_data).
 
     Returns:
-        np.ndarray: Centered and scaled features.
+        ad.AnnData: The cells without a missing feature value, in adata's order. X and
+            obsm["X_tvn"] hold the TVN components PC_0 ... PC_n and obsm["X_pca"] the PCA
+            components. obs holds 1.5.2's aligned metadata (float32 floats, perturbation_score,
+            perturbation_auc, batch_values, controls renamed) and adata's other columns.
+            uns["pca"] holds the PCA variance, uns["mantispy"] the mantispy records.
     """
-    if batch_col is None:
-        features = StandardScaler(copy=False).fit_transform(features)
+    metadata = to_metadata(adata)
+    X = np.asarray(adata.X)
+    kept_metadata_cols, feature_cols, _ = harmonize_cell_data(
+        pd.concat(
+            [metadata, pd.DataFrame(X, columns=adata.var_names, copy=False)],
+            axis=1,
+            copy=False,
+        ),
+        metadata_cols,
+        drop_cols_threshold=drop_cols_threshold,
+    )
+    unlisted = [col for col in feature_cols if col not in adata.var_names]
+    if unlisted:
+        raise ValueError(f"Metadata columns missing from metadata_cols_fp: {unlisted}")
+    rows = np.flatnonzero(
+        ~np.isnan(X)[:, adata.var_names.get_indexer(feature_cols)].any(axis=1)
+    )
+    if len(rows) < adata.n_obs:
+        print(f"[pool] dropped {adata.n_obs - len(rows)} rows with residual NaN")
+    cells = adata[rows, feature_cols].copy()
+
+    table = metadata.iloc[rows][kept_metadata_cols].reset_index(drop=True)
+    for col in SCORE_COLS:
+        table[col] = np.nan
+    if not skip_perturbation_score:
+        table[SCORE_COLS] = perturbation_scores(cells)
+
+    mt.pp.normalize(cells, method="standardize", by=WELL_COLS, reference=None)
+    degenerate = cells.var["degenerate_scale"].to_numpy()
+    print(f"Dropping {int(degenerate.sum())} features with no spread in some well")
+    cells = cells[:, ~degenerate].copy()
+    if np.isnan(cells.X).any():
+        raise ValueError("Missing values remain after scaling each well")
+
+    n_comps = fit_pca(cells, variance_or_ncomp)
+    print(f"Kept {n_comps} PCA components of {cells.n_vars} features")
+    batch_key = "Metadata_Batch"
+    if not tvn_batch_correction:
+        batch_key = "Metadata_TVNBatch"
+        cells.obs[batch_key] = "all"
+    mt.pp.tvn(
+        cells, batch_key=batch_key, reference="negcon", use_rep="X_pca", epsilon=0.5
+    )
+
+    metadata, _ = split_cell_data(
+        table, metadata_cols + SCORE_COLS, validate_dtypes=False, float32=True
+    )
+    metadata, _ = prepare_alignment_data(
+        metadata,
+        metadata.iloc[:, :0],
+        batch_cols,
+        perturbation_name_col,
+        control_key,
+        perturbation_id_col,
+    )
+    embedding = cells.obsm["X_tvn"]
+    aligned = from_tables(
+        adata,
+        rows,
+        metadata,
+        pd.DataFrame(embedding, columns=[f"PC_{j}" for j in range(embedding.shape[1])]),
+        rep="X_tvn",
+    )
+    aligned.obsm["X_pca"] = cells.obsm["X_pca"]
+    aligned.uns["pca"] = {
+        key: cells.uns["pca"][key] for key in ["variance", "variance_ratio"]
+    }
+    aligned.uns["mantispy"] = cells.uns["mantispy"]
+    return aligned
+
+
+def perturbation_scores(cells: ad.AnnData) -> np.ndarray:
+    """Each cell's perturbation score and its gene's AUC, from mt.tl.perturbation_score.
+
+    The score reads the features scaled on each well's controls, as mantispy expects, without
+    the features that have no spread among some well's controls.
+
+    Args:
+        cells (ad.AnnData): Cells without missing values, with Metadata_Gene,
+            Metadata_Control_Type and the well columns. The per-gene table is added to
+            uns["mantispy"]["perturbation_score"].
+
+    Returns:
+        np.ndarray: (n_obs, 2) score and AUC, missing for controls and unscored genes.
+    """
+    scored = mt.pp.normalize(
+        cells, method="standardize", by=WELL_COLS, reference="negcon", copy=True
+    )
+    scored = scored[:, ~scored.var["degenerate_scale"].to_numpy()].copy()
+    mt.tl.perturbation_score(
+        scored,
+        groupby="Metadata_Gene",
+        reference="negcon",
+        replicate=None,
+        seed=0,
+        **PERTURBATION_SCORE_ARGS,
+    )
+    table = scored.uns["mantispy"]["perturbation_score"]
+    cells.uns.setdefault("mantispy", {})["perturbation_score"] = table
+    auc = (
+        cells.obs["Metadata_Gene"]
+        .astype(str)
+        .map(table.set_index("group")["auc"])
+        .where((cells.obs["Metadata_Control_Type"] != "negcon").to_numpy())
+    )
+    return np.column_stack(
+        [scored.obs["perturbation_score"].to_numpy(), auc.to_numpy(dtype=float)]
+    )
+
+
+def fit_pca(cells: ad.AnnData, variance_or_ncomp: float | int | None) -> int:
+    """Write scanpy's PCA of X to obsm["X_pca"], keeping the components 1.5.2's PCA kept.
+
+    Args:
+        cells (ad.AnnData): Scaled cells without missing values.
+        variance_or_ncomp (float | int | None): As sklearn's PCA(n_components=...): a float in
+            (0, 1) keeps the fewest components whose cumulative explained variance share
+            exceeds it, an int keeps that many, and None keeps them all.
+
+    Returns:
+        int: The number of components kept.
+    """
+    full = min(cells.shape)
+    share = isinstance(variance_or_ncomp, float) and 0 < variance_or_ncomp < 1
+    if share or variance_or_ncomp is None:
+        n_comps = full
+    elif isinstance(variance_or_ncomp, int) and not isinstance(variance_or_ncomp, bool):
+        n_comps = variance_or_ncomp
     else:
-        if metadata is None:
-            raise ValueError("metadata must be provided if batch_col is not None")
-        batches = metadata[batch_col].unique()
-        for batch in batches:
-            ind = metadata[batch_col] == batch
-            features[ind, :] = StandardScaler(copy=False).fit_transform(
-                features[ind, :]
-            )
-    return features
-
-
-def median_absolute_deviation(arr):
-    """Calculate MAD with scaling factor for normal distribution equivalence.
-
-    Args:
-        arr (np.ndarray): Input array to calculate MAD.
-
-    Returns:
-        np.ndarray: Scaled MAD values.
-    """
-    median = np.median(arr, axis=0)
-    mad = np.median(np.abs(arr - median), axis=0)
-    return mad
-
-
-def centerscale_on_controls(
-    embeddings: np.ndarray,
-    metadata: pd.DataFrame,
-    pert_col: str,
-    control_key: str | list,
-    batch_col: str | None = None,
-    method: str = "standard",
-    control_col: str | None = None,
-) -> np.ndarray:
-    """Center and scale the embeddings on the control perturbation units in the metadata.
-
-    If batch information is provided, the embeddings are centered and scaled by batch.
-
-    Args:
-        embeddings (numpy.ndarray): The embeddings to be aligned.
-        metadata (pandas.DataFrame): The metadata containing information about the embeddings.
-        pert_col (str): The column in the metadata containing perturbation information.
-        control_key (str | list): The key for non-targeting controls in the metadata.
-        batch_col (str, optional): Column name in the metadata representing the batch labels.
-            Defaults to None.
-        method (str, optional): Scaling method to use. Options are "standard" (mean/std)
-            or "mad" (median/MAD). Defaults to "standard".
-        control_col (str, optional): Column to use for identifying controls.
-            When None, uses pert_col. Defaults to None.
-
-    Returns:
-        numpy.ndarray: The aligned embeddings.
-    """
-    if method not in ["standard", "mad"]:
-        raise ValueError(f"Unknown scaling method: {method}. Use 'standard' or 'mad'.")
-
-    # helper for MAD scaling (robust z-score, consistent with std under normality)
-    def _mad_scale(X: np.ndarray, ref: np.ndarray) -> np.ndarray:
-        med = np.median(ref, axis=0)
-        mad = np.median(np.abs(ref - med), axis=0)
-        mad_safe = np.where(mad == 0, 1.0, mad)  # avoid divide-by-zero
-        return 0.6745 * (X - med) / mad_safe
-
-    # boolean mask for "control" rows uses startswith on stringified column, handles NaNs
-    lookup_col = control_col if control_col is not None else pert_col
-    ctrl_mask_all = control_mask(metadata[lookup_col], control_key, match="startswith")
-
-    if batch_col is not None:
-        for batch in metadata[batch_col].unique():
-            batch_mask = metadata[batch_col] == batch
-            batch_ctrl_mask = batch_mask & ctrl_mask_all
-
-            # only scale if we have controls in this batch
-            if batch_ctrl_mask.sum() == 0:
-                continue
-
-            if method == "standard":
-                embeddings[batch_mask] = (
-                    StandardScaler(copy=False)
-                    .fit(embeddings[batch_ctrl_mask])
-                    .transform(embeddings[batch_mask])
-                )
-            else:  # method == "mad"
-                ref = embeddings[batch_ctrl_mask]
-                embeddings[batch_mask] = _mad_scale(embeddings[batch_mask], ref)
-
-        return embeddings
-
-    # no batching: use all controls
-    if method == "standard":
-        return (
-            StandardScaler(copy=False)
-            .fit(embeddings[ctrl_mask_all])
-            .transform(embeddings)
+        raise ValueError(
+            "variance_or_ncomp must be a float in (0, 1), an integer or null, "
+            f"got {variance_or_ncomp!r}"
         )
-    else:  # method == "mad"
-        ref = embeddings[ctrl_mask_all]
-        return _mad_scale(embeddings, ref)
+    sc.pp.pca(cells, n_comps=n_comps, svd_solver="covariance_eigh", dtype=np.float64)
+    if share:
+        cumulative = np.cumsum(cells.uns["pca"]["variance_ratio"])
+        # side="right": the share must be exceeded, as sklearn's PCA selects
+        n_comps = min(
+            int(np.searchsorted(cumulative, variance_or_ncomp, side="right")) + 1, full
+        )
+        cells.obsm["X_pca"] = cells.obsm["X_pca"][:, :n_comps]
+        cells.varm["PCs"] = cells.varm["PCs"][:, :n_comps]
+        for key in ["variance", "variance_ratio"]:
+            cells.uns["pca"][key] = cells.uns["pca"][key][:n_comps]
+    return n_comps

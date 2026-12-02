@@ -11,13 +11,13 @@ import mantispy as mt
 import numpy as np
 import pandas as pd
 
-from lib.aggregate.align import prepare_alignment_data
 from lib.aggregate.cell_data_utils import (
     channel_combo_subset,
     compartment_combo_subset,
     control_mask,
     parse_channel_combo,
     plate_well_order,
+    prepare_alignment_data,
 )
 
 

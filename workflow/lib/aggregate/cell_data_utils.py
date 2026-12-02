@@ -75,6 +75,47 @@ def control_mask(perturbation_values, control_key, match="contains"):
     return perturbations.str.contains(control_key, na=False)
 
 
+def prepare_alignment_data(
+    metadata, features, batch_cols, pert_col, control_key, pert_id_col
+):
+    """Prepare batch values and split metadata and feature DataFrames.
+
+    Args:
+        metadata (pd.DataFrame): Input DataFrame containing metadata.
+        features (pd.DataFrame): DataFrame containing feature data.
+        batch_cols (list): List of column names used to generate batch values.
+        pert_col (str): Column name representing perturbation labels.
+        control_key (str | list): Key for identifying control samples in the metadata.
+        pert_id_col (str): Column name for perturbation IDs.
+
+    Returns:
+        tuple: metadata (pd.DataFrame), features (numpy.ndarray)
+    """
+    metadata = metadata.copy()
+
+    # Create batch values
+    batch_values = metadata[batch_cols[0]].astype(str)
+    for col in batch_cols[1:]:
+        batch_values = batch_values + "_" + metadata[col].astype(str)
+
+    # Add batch values to metadata
+    metadata["batch_values"] = batch_values
+
+    # Add unique number suffix to perturbation names based on pert_id_col
+    if control_key is not None and pert_col is not None and pert_id_col is not None:
+        mask = control_mask(metadata[pert_col], control_key, match="startswith")
+        metadata.loc[mask, pert_col] = (
+            metadata.loc[mask, pert_col].astype(str)
+            + "_"
+            + metadata.loc[mask, pert_id_col].astype(str)
+        )
+
+    # Extract feature data
+    features = features.to_numpy()
+
+    return metadata, features
+
+
 def join_well_annotations(metadata, well_annotations_fp):
     """Join per-well annotations onto cell metadata for splitting or grouping.
 

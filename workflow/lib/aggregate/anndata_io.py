@@ -26,7 +26,7 @@ def to_anndata(
     features: pd.DataFrame,
     perturbation_name_col: str,
     perturbation_id_col: str | None,
-    control_key: str,
+    control_key: str | list,
     batch_cols: list[str],
     sort_wells: bool = True,
 ) -> ad.AnnData:
@@ -125,7 +125,7 @@ def to_tables(
         return metadata, features
 
     features = pd.DataFrame(np.asarray(adata.X), columns=adata.var_names).astype(
-        dict(zip(adata.var_names, adata.var["brieflow_dtype"]))
+        dict(zip(adata.var_names, adata.var["brieflow_dtype"])), copy=False
     )
     return metadata, features
 

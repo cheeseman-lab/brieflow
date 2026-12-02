@@ -221,7 +221,6 @@ def apply_confidence_thresholds(metadata, features, thresholds, class_col="class
 
         # Find cells of this class
         class_mask = metadata[class_col] == class_id
-        class_confidence = metadata.loc[class_mask, "confidence"]
 
         # Apply threshold based on mode
         if mode == "exclude":

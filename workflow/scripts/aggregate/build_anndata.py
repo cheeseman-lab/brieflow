@@ -20,7 +20,7 @@ metadata_cols = load_metadata_cols(snakemake.params.metadata_cols_fp)
 
 # Keep the columns every well has, so the wells stack into one matrix
 cell_data_paths = list(snakemake.input)
-kept_metadata_cols, kept_feature_cols, _pool_report = harmonize_pool_schema(
+kept_metadata_cols, kept_feature_cols = harmonize_pool_schema(
     cell_data_paths, metadata_cols
 )
 kept_cols = set(kept_metadata_cols + kept_feature_cols)

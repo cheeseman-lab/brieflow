@@ -12,12 +12,11 @@ import numpy as np
 import pandas as pd
 import scanpy as sc
 
-from lib.aggregate.anndata_io import from_tables, to_metadata
+from lib.aggregate.anndata_io import from_tables
 from lib.aggregate.cell_data_utils import prepare_alignment_data, split_cell_data
 from lib.aggregate.filter import WELL_COLS, harmonize_cell_data
 
-# 1.5.2 scored a gene from 100 cells counting its equal-sized control sample, with 10 folds
-# from 200 such cells and 5 below; mantispy counts the gene's own cells and takes one fold count
+# mantispy counts only the gene's cells, with one fold count; 1.5.2 also counted its control sample
 PERTURBATION_SCORE_ARGS = {"n_features": 200, "n_folds": 10, "min_cells": 50}
 SCORE_COLS = ["perturbation_score", "perturbation_auc"]
 
@@ -59,20 +58,9 @@ def align_cells(
             perturbation_auc, batch_values, controls renamed) and adata's other columns.
             uns["pca"] holds the PCA variance, uns["mantispy"] the mantispy records.
     """
-    metadata = to_metadata(adata)
-    X = np.asarray(adata.X)
-    kept_metadata_cols, feature_cols, _ = harmonize_cell_data(
-        pd.concat(
-            [metadata, pd.DataFrame(X, columns=adata.var_names, copy=False)],
-            axis=1,
-            copy=False,
-        ),
-        metadata_cols,
-        drop_cols_threshold=drop_cols_threshold,
+    metadata, X, kept_metadata_cols, feature_cols = harmonize_cell_data(
+        adata, metadata_cols, drop_cols_threshold=drop_cols_threshold
     )
-    unlisted = [col for col in feature_cols if col not in adata.var_names]
-    if unlisted:
-        raise ValueError(f"Metadata columns missing from metadata_cols_fp: {unlisted}")
     rows = np.flatnonzero(
         ~np.isnan(X)[:, adata.var_names.get_indexer(feature_cols)].any(axis=1)
     )
@@ -199,7 +187,7 @@ def fit_pca(cells: ad.AnnData, variance_or_ncomp: float | int | None) -> int:
         n_comps = min(
             int(np.searchsorted(cumulative, variance_or_ncomp, side="right")) + 1, full
         )
-        cells.obsm["X_pca"] = cells.obsm["X_pca"][:, :n_comps]
+        cells.obsm["X_pca"] = np.ascontiguousarray(cells.obsm["X_pca"][:, :n_comps])
         cells.varm["PCs"] = cells.varm["PCs"][:, :n_comps]
         for key in ["variance", "variance_ratio"]:
             cells.uns["pca"][key] = cells.uns["pca"][key][:n_comps]

@@ -89,7 +89,7 @@ rule format_cluster_anndata:
         ],
         # Bootstrapped combos always wait for their results, so the AnnData never depends on job order
         bootstrap_results=lambda wildcards: (
-            ancient(_bootstrap_gene_results(wildcards))
+            _bootstrap_gene_results(wildcards)
             if _bootstrap_gene_results(wildcards) in BOOTSTRAP_TARGETS_ALL
             else []
         ),

@@ -45,6 +45,7 @@ random_indices = np.random.choice(total_rows, size=n_sample, replace=False)
 random_indices.sort()
 # Load subset
 merge_data = to_cell_data(combo_cells[random_indices].to_memory())
+combo_cells.file.close()
 
 # Evaluate missing values
 nas_df, nas_fig = nas_summary(merge_data, vis_subsample=50000)
@@ -54,7 +55,7 @@ save_figure(
 )
 
 # Get aligned cells
-aligned = mt.io.read(snakemake.input[0])
+aligned = mt.io.read(snakemake.input[0], backed="r")
 # Choose random row indices
 total_rows = aligned.n_obs
 n_sample = min(SUBSET_SIZE, total_rows)
@@ -62,8 +63,11 @@ random_indices = np.random.choice(total_rows, size=n_sample, replace=False)
 random_indices.sort()
 # Load subset
 aligned_data = (
-    to_cell_data(aligned[random_indices], rep="X_tvn") if total_rows else pd.DataFrame()
+    to_cell_data(aligned[random_indices].to_memory(), rep="X_tvn")
+    if total_rows
+    else pd.DataFrame()
 )
+aligned.file.close()
 
 # determine original and aligned columns
 random.seed(42)

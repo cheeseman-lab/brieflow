@@ -6,7 +6,7 @@ Available filters:
 - query_filter: Apply pandas query strings to filter cells
 - perturbation_filter: Remove cells without perturbation assignments
 - harmonize_pool_schema: Compute a consistent feature-column set for a pool of per-well parquets
-- harmonize_cell_data: The same column set for a filtered object read as one table
+- harmonize_cell_data: A filtered object's metadata, X and the same column set, with pool-level NaN columns dropped
 """
 
 import anndata as ad
@@ -16,8 +16,8 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from lib.aggregate.anndata_io import to_metadata
 from lib.aggregate.cell_data_utils import is_reserved_metadata_col
-from lib.shared.parquet_io import pool_dataset
 
 WELL_COLS = ["Metadata_Plate", "Metadata_Well"]
 
@@ -147,37 +147,45 @@ def filter_by_well(
 
 
 def harmonize_cell_data(
-    cell_data: pd.DataFrame,
+    adata: ad.AnnData,
     metadata_cols: list[str],
     drop_cols_threshold: float | None = None,
-) -> tuple[list[str], list[str], dict]:
-    """harmonize_pool_schema for a filtered object read as one table.
+) -> tuple[pd.DataFrame, np.ndarray, list[str], list[str]]:
+    """Split a filtered object into its metadata and the feature columns every cell is scored on.
 
     Every well of a filtered object has the same columns, so none is lost to a schema mismatch.
 
     Args:
-        cell_data (pd.DataFrame): The filtered cells as one table (to_cell_data).
+        adata (ad.AnnData): Cells written by filter.
         metadata_cols (list[str]): canonical metadata column names.
         drop_cols_threshold (float | None): pool-level NaN proportion threshold
             above which a feature column is dropped. None disables this step.
 
     Returns:
-        tuple: kept_metadata_cols, kept_feature_cols and a report with the keys
-            "schema_mismatch" (empty) and "threshold_dropped", as harmonize_pool_schema
-            returns them.
-    """
-    kept_metadata_cols, kept_feature_cols = _pool_columns(
-        cell_data.columns, metadata_cols
-    )
+        tuple: (metadata, X, kept_metadata_cols, feature_cols).
+            metadata: to_metadata's table of adata.
+            X: adata.X as an array.
+            kept_metadata_cols, feature_cols: the columns harmonize_pool_schema would keep,
+            less the features at or above drop_cols_threshold.
 
-    threshold_dropped = []
-    if drop_cols_threshold is not None and kept_feature_cols and len(cell_data) > 0:
-        # over the whole table, since selecting the feature columns would copy them
-        nulls = cell_data.isna().sum()
+    Raises:
+        ValueError: If a metadata column of adata is not in metadata_cols.
+    """
+    metadata = to_metadata(adata)
+    X = np.asarray(adata.X)
+    kept_metadata_cols, feature_cols = _pool_columns(
+        [*metadata.columns, *adata.var_names], metadata_cols
+    )
+    unlisted = [col for col in feature_cols if col not in adata.var_names]
+    if unlisted:
+        raise ValueError(f"Metadata columns missing from metadata_cols_fp: {unlisted}")
+
+    if drop_cols_threshold is not None and feature_cols and adata.n_obs > 0:
+        nulls = np.isnan(X).sum(axis=0)[adata.var_names.get_indexer(feature_cols)]
         threshold_dropped = [
             col
-            for col in kept_feature_cols
-            if nulls[col] / len(cell_data) >= drop_cols_threshold
+            for col, null_count in zip(feature_cols, nulls, strict=True)
+            if null_count / adata.n_obs >= drop_cols_threshold
         ]
         if threshold_dropped:
             print(
@@ -186,58 +194,39 @@ def harmonize_cell_data(
                 f"{', '.join(threshold_dropped[:10])}"
                 f"{', ...' if len(threshold_dropped) > 10 else ''}"
             )
-            kept_feature_cols = [
-                c for c in kept_feature_cols if c not in threshold_dropped
-            ]
+            feature_cols = [c for c in feature_cols if c not in threshold_dropped]
 
-    return (
-        kept_metadata_cols,
-        kept_feature_cols,
-        {"schema_mismatch": {}, "threshold_dropped": threshold_dropped},
-    )
+    return metadata, X, kept_metadata_cols, feature_cols
 
 
 def harmonize_pool_schema(
     paths: list[str],
     metadata_cols: list[str],
-    drop_cols_threshold: float | None = None,
-) -> tuple[list[str], list[str], dict]:
+) -> tuple[list[str], list[str]]:
     """Compute a consistent (metadata, feature) column set for a multi-file pool.
 
     When per-well files diverge — e.g. a well whose files lack some columns — naive
     pool reads via pyarrow's dataset union produce NaN blocks that break
     downstream operations (PCA, center-scale). This helper produces a single
-    harmonized column set to use across every scan of the pool, matching the
-    drop-column convention from filter_by_well.
-
-    Steps:
-      1. Schema intersection across `paths`. Columns present in some but not all
-         files are "lost to per-well schema mismatch" (typically driven by
-         class-composition differences across wells) and logged per-file.
-      2. If `drop_cols_threshold` is provided, scan the intersected pool once and
-         drop any feature column whose pool-level NaN proportion is >= threshold.
-         Uses the same comparison as filter_by_well.
-    Row-level NaN cleanup (drop_rows_threshold, impute) is intentionally
-    deferred to the caller so it can be applied on each working subset.
+    harmonized column set to use across every scan of the pool: the schema
+    intersection across `paths`. Columns present in some but not all files are
+    "lost to per-well schema mismatch" (typically driven by class-composition
+    differences across wells) and logged per-file.
 
     Args:
         paths (list[str]): parquet file paths forming the pool.
         metadata_cols (list[str]): canonical metadata column names. Only those
             present in every file are returned.
-        drop_cols_threshold (float | None): pool-level NaN proportion threshold
-            above which a feature column is dropped. None disables this step.
 
     Returns:
         tuple:
             kept_metadata_cols (list[str]) — the surviving `metadata_cols`, plus any
                 reserved metadata columns (see is_reserved_metadata_col) found in the
                 intersection but absent from `metadata_cols`,
-            kept_feature_cols (list[str]),
-            report (dict) — keys: "schema_mismatch" (dict file -> missing cols),
-                                  "threshold_dropped" (list of col names).
+            kept_feature_cols (list[str]).
     """
     if not paths:
-        return [], [], {"schema_mismatch": {}, "threshold_dropped": []}
+        return [], []
 
     per_file_schemas = {p: set(pq.read_schema(p).names) for p in paths}
     union_cols = set().union(*per_file_schemas.values())
@@ -261,40 +250,7 @@ def harmonize_pool_schema(
             )
             print(f"  {p.split('/')[-1]}: missing {len(missing)} col(s): {preview}")
 
-    kept_metadata_cols, kept_feature_cols = _pool_columns(
-        intersection_cols, metadata_cols
-    )
-
-    threshold_dropped = []
-    if drop_cols_threshold is not None and kept_feature_cols:
-        # Unify the files' schemas permissively so pyarrow casts each file to it.
-        pool = pool_dataset(paths).to_table(columns=kept_feature_cols)
-        # Compute pool-level NaN proportion per column without materializing full pandas.
-        total_rows = pool.num_rows
-        if total_rows > 0:
-            for col_name in list(kept_feature_cols):
-                nulls = pool.column(col_name).null_count
-                if nulls / total_rows >= drop_cols_threshold:
-                    threshold_dropped.append(col_name)
-        if threshold_dropped:
-            print(
-                f"[pool] dropping {len(threshold_dropped)} column(s) with pool-level "
-                f"NaN proportion >= {drop_cols_threshold * 100:.1f}%: "
-                f"{', '.join(threshold_dropped[:10])}"
-                f"{', ...' if len(threshold_dropped) > 10 else ''}"
-            )
-            kept_feature_cols = [
-                c for c in kept_feature_cols if c not in threshold_dropped
-            ]
-
-    return (
-        kept_metadata_cols,
-        kept_feature_cols,
-        {
-            "schema_mismatch": schema_mismatch,
-            "threshold_dropped": threshold_dropped,
-        },
-    )
+    return _pool_columns(intersection_cols, metadata_cols)
 
 
 def query_filter(metadata, features, queries):

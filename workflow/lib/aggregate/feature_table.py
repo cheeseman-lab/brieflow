@@ -3,6 +3,7 @@
 Available functions:
 - build_feature_table: Normalize the filtered cells with mantispy and aggregate them to constructs and genes
 - missing_control_wells: List the wells that hold no control cells
+- profile_table: Write aggregated profiles as brieflow's construct or gene table
 """
 
 import anndata as ad
@@ -10,7 +11,7 @@ import mantispy as mt
 import numpy as np
 import pandas as pd
 
-from lib.aggregate.anndata_io import from_tables, to_metadata
+from lib.aggregate.anndata_io import from_tables
 from lib.aggregate.cell_data_utils import prepare_alignment_data, split_cell_data
 from lib.aggregate.filter import WELL_COLS, harmonize_cell_data
 
@@ -57,20 +58,9 @@ def build_feature_table(
         raise ValueError(f"Unknown scaling method: {method}. Use 'standard' or 'mad'.")
     pert_id_col = perturbation_id_col or perturbation_name_col
 
-    metadata = to_metadata(adata)
-    X = np.asarray(adata.X)
-    kept_metadata_cols, feature_cols, _ = harmonize_cell_data(
-        pd.concat(
-            [metadata, pd.DataFrame(X, columns=adata.var_names, copy=False)],
-            axis=1,
-            copy=False,
-        ),
-        metadata_cols,
-        drop_cols_threshold=drop_cols_threshold,
+    metadata, X, kept_metadata_cols, feature_cols = harmonize_cell_data(
+        adata, metadata_cols, drop_cols_threshold=drop_cols_threshold
     )
-    unlisted = [col for col in feature_cols if col not in adata.var_names]
-    if unlisted:
-        raise ValueError(f"Metadata columns missing from metadata_cols_fp: {unlisted}")
     print(
         f"Number of metadata columns: {len(kept_metadata_cols)} | Number of feature columns: {len(feature_cols)}"
     )
@@ -89,11 +79,7 @@ def build_feature_table(
         control_key,
         pert_id_col,
     )
-    # zeros, not empty: take casts the output buffer, and garbage in it raises cast warnings
-    features = np.zeros((adata.n_obs, len(feature_cols)), dtype=np.float32)
-    np.take(
-        X, adata.var_names.get_indexer(feature_cols), axis=1, out=features, mode="clip"
-    )
+    features = X[:, adata.var_names.get_indexer(feature_cols)].astype(np.float32)
     cells = from_tables(
         adata,
         np.arange(adata.n_obs),
@@ -139,8 +125,8 @@ def build_feature_table(
     )
     return (
         cells,
-        _profile_table(constructs, construct_names, construct_order),
-        _profile_table(genes, {"Metadata_Label": perturbation_name_col}, gene_order),
+        profile_table(constructs, construct_names, construct_order),
+        profile_table(genes, {"Metadata_Label": perturbation_name_col}, gene_order),
     )
 
 
@@ -169,7 +155,7 @@ def _first_seen(
     return seen.get_indexer(pd.MultiIndex.from_frame(profiles[by].astype(str)))
 
 
-def _profile_table(
+def profile_table(
     profiles: ad.AnnData, names: dict[str, str], order: np.ndarray
 ) -> pd.DataFrame:
     """Profiles in order as brieflow's table: the renamed key columns, cell_count, then features."""

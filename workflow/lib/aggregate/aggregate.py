@@ -9,7 +9,7 @@ import mantispy as mt
 import numpy as np
 import pandas as pd
 
-from lib.aggregate.feature_table import _profile_table
+from lib.aggregate.feature_table import profile_table
 
 
 def aggregate_perturbations(
@@ -58,7 +58,7 @@ def aggregate_perturbations(
     profiles = mt.tl.aggregate(adata, by=by, func=method, min_cells=1, use_rep="X_tvn")
     # mantispy sorts groups by the label's categories; 1.5.2's groupby sorted the names
     order = np.argsort(np.asarray(profiles.obs["Metadata_Label"], dtype=object))
-    table = _profile_table(profiles, {"Metadata_Label": perturbation_name_col}, order)
+    table = profile_table(profiles, {"Metadata_Label": perturbation_name_col}, order)
     table.columns = [*table.columns[:2], *(f"PC_{i}" for i in range(profiles.n_vars))]
     table.insert(
         2, "perturbation_auc", profiles.obs["perturbation_auc"].to_numpy()[order]

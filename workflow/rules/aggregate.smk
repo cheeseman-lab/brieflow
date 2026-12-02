@@ -1,7 +1,7 @@
 from lib.aggregate.cell_data_utils import plate_well_order
 from lib.shared.compartment_utils import get_compartment_combo, format_rule_output
 from lib.shared.target_utils import output_to_input
-from lib.shared.rule_utils import get_montage_inputs, get_bootstrap_inputs
+from lib.shared.rule_utils import get_montage_inputs
 
 
 # Aggregate secondary object features into cell-level data
@@ -313,139 +313,30 @@ else:
 
 
 # BOOTSTRAP STATISTICAL TESTING
-# Bootstrap analysis is performed dynamically based on construct data
-# 1. Prepare bootstrap data and create checkpoint
-# 2. Bootstrap each gene and its constructs in one job, keeping only p-values
-# 3. Combine all results and create final outputs
 
-# Prepare bootstrap data and create checkpoint
-checkpoint prepare_bootstrap_data:
+# Test each gene and construct of a combo against the control guides
+rule bootstrap:
     input:
-        features_singlecell=lambda wildcards: format_rule_output(
+        lambda wildcards: format_rule_output(
             AGGREGATE_OUTPUTS["generate_feature_table"][0],
             wildcards,
             SPLIT_BY_COMPARTMENT,
             DEFAULT_COMPARTMENT_COMBO,
         ),
-        construct_table=lambda wildcards: format_rule_output(
-            AGGREGATE_OUTPUTS["generate_feature_table"][1],
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
-        gene_table=lambda wildcards: format_rule_output(
-            AGGREGATE_OUTPUTS["generate_feature_table"][2],
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
-    output:
-        directory(BOOTSTRAP_OUTPUTS["bootstrap_data_dir"]),
-        controls_arr=BOOTSTRAP_OUTPUTS["controls_arr"],
-        construct_features_arr=BOOTSTRAP_OUTPUTS["construct_features_arr"],
-        sample_sizes=BOOTSTRAP_OUTPUTS["sample_sizes"],
-    params:
-        metadata_cols_fp=config.get("aggregate", {}).get("metadata_cols_fp"),
-        use_classifier=config.get("classify", {}).get("classifier_path") is not None,
-        perturbation_name_col=config.get("aggregate", {}).get("perturbation_name_col"),
-        perturbation_id_col=config.get("aggregate", {}).get("perturbation_id_col"),
-        group_cols=config.get("aggregate", {}).get("group_cols", []),
-        control_key=config.get("aggregate", {}).get("control_key"),
-        bootstrap_control_scope=config.get("aggregate", {}).get("bootstrap_control_scope", "pooled"),
-        bootstrap_reference_group=config.get("aggregate", {}).get("bootstrap_reference_group", None),
-        exclusion_string=config.get("aggregate", {}).get("exclusion_string"),
-        bootstrap_features_fp=config.get("aggregate", {}).get("bootstrap_features_fp", None),
-        bootstrap_extra_features=config.get("aggregate", {}).get("bootstrap_extra_features", None),
-    script:
-        "../scripts/aggregate/prepare_bootstrap_data.py"
-
-
-# Bootstrap each gene and its constructs
-rule bootstrap_gene:
-    input:
-        bootstrap_data_dir=lambda wildcards: format_rule_output(
-            BOOTSTRAP_OUTPUTS["bootstrap_data_dir"],
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
-        controls_arr=lambda wildcards: format_rule_output(
-            BOOTSTRAP_OUTPUTS["controls_arr"],
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
-        construct_features_arr=lambda wildcards: format_rule_output(
-            BOOTSTRAP_OUTPUTS["construct_features_arr"],
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
-        sample_sizes=lambda wildcards: format_rule_output(
-            BOOTSTRAP_OUTPUTS["sample_sizes"],
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
-        gene_table=lambda wildcards: format_rule_output(
-            AGGREGATE_OUTPUTS["generate_feature_table"][2],
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
-    output:
-        construct_pvals=BOOTSTRAP_OUTPUTS["bootstrap_construct_pvals"],
-        gene_pvals=BOOTSTRAP_OUTPUTS["bootstrap_gene_pvals"],
-    params:
-        num_sims=config.get("aggregate", {}).get("num_sims", 100000),
-        perturbation_name_col=config.get("aggregate", {}).get("perturbation_name_col"),
-        bootstrap_control_scope=config.get("aggregate", {}).get("bootstrap_control_scope", "pooled"),
-        bootstrap_reference_group=config.get("aggregate", {}).get("bootstrap_reference_group", None),
-        group_cols=config.get("aggregate", {}).get("group_cols", []),
-    script:
-        "../scripts/aggregate/bootstrap_gene.py"
-
-
-# Create final bootstrap completion flag
-rule initiate_bootstrap:
-    input:
-        lambda wildcards: get_bootstrap_inputs(
-            checkpoints.prepare_bootstrap_data,
-            BOOTSTRAP_OUTPUTS["bootstrap_construct_pvals"],
-            BOOTSTRAP_OUTPUTS["bootstrap_gene_pvals"],
-            wildcards.cell_class,
-            wildcards.channel_combo,
-            get_compartment_combo(
-                wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
-            ),
-            SPLIT_BY_COMPARTMENT,
-        ),
-    output:
-        touch(BOOTSTRAP_OUTPUTS["bootstrap_flag"]),
-
-
-# Combine bootstrap results for constructs and genes
-rule combine_bootstrap:
-    input:
-        bootstrap_flag=BOOTSTRAP_OUTPUTS["bootstrap_flag"],
     output:
         BOOTSTRAP_OUTPUTS["combined_construct_results"],
         BOOTSTRAP_OUTPUTS["combined_gene_results"],
     params:
-        constructs_dir=lambda wildcards: format_rule_output(
-            BOOTSTRAP_OUTPUTS["bootstrap_construct_pvals"].parent,
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
-        genes_dir=lambda wildcards: format_rule_output(
-            BOOTSTRAP_OUTPUTS["bootstrap_gene_pvals"].parent,
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
+        group_cols=config.get("aggregate", {}).get("group_cols", []),
+        bootstrap_control_scope=config.get("aggregate", {}).get("bootstrap_control_scope", "pooled"),
+        bootstrap_reference_group=config.get("aggregate", {}).get("bootstrap_reference_group", None),
+        pseudogene_patterns=config.get("aggregate", {}).get("pseudogene_patterns", None),
+        exclusion_string=config.get("aggregate", {}).get("exclusion_string"),
+        bootstrap_features_fp=config.get("aggregate", {}).get("bootstrap_features_fp", None),
+        bootstrap_extra_features=config.get("aggregate", {}).get("bootstrap_extra_features", None),
+        num_sims=config.get("aggregate", {}).get("num_sims"),
     script:
-        "../scripts/aggregate/combine_bootstrap.py"
+        "../scripts/aggregate/bootstrap.py"
 
 
 rule format_singlecell_anndata:

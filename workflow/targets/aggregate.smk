@@ -1,7 +1,6 @@
 from lib.shared.file_utils import get_filename
 from lib.shared.compartment_utils import (
     add_compartment_metadata,
-    add_compartment_suffix,
     normalize_compartment_records,
 )
 from lib.shared.target_utils import map_outputs, outputs_to_targets
@@ -287,64 +286,7 @@ MONTAGE_TARGETS_ALL = (
 
 
 # Define bootstrap outputs
-# These are special because we dynamically derive outputs
-BOOTSTRAP_COMBO_STEM = add_compartment_suffix(
-    "{cell_class}__{channel_combo}",
-    "{compartment_combo}",
-    SPLIT_BY_COMPARTMENT,
-)
 BOOTSTRAP_OUTPUTS = {
-    # Data preparation outputs
-    "bootstrap_data_dir": AGGREGATE_FP
-    / "bootstrap"
-    / f"{BOOTSTRAP_COMBO_STEM}__bootstrap_data",
-    "construct_data": AGGREGATE_FP
-    / "bootstrap"
-    / f"{BOOTSTRAP_COMBO_STEM}__bootstrap_data"
-    / "{gene}__{construct}__construct_data.tsv",
-
-    # Input arrays
-    "controls_arr": AGGREGATE_FP / "bootstrap" / "inputs" / get_filename(
-        {
-            "cell_class": "{cell_class}",
-            "channel_combo": "{channel_combo}",
-            **AGGREGATE_COMPARTMENT_METADATA,
-        },
-        "controls_arr", "tsv"
-    ),
-    "construct_features_arr": AGGREGATE_FP / "bootstrap" / "inputs" / get_filename(
-        {
-            "cell_class": "{cell_class}",
-            "channel_combo": "{channel_combo}",
-            **AGGREGATE_COMPARTMENT_METADATA,
-        },
-        "construct_features_arr", "tsv"
-    ),
-    "sample_sizes": AGGREGATE_FP / "bootstrap" / "inputs" / get_filename(
-        {
-            "cell_class": "{cell_class}",
-            "channel_combo": "{channel_combo}",
-            **AGGREGATE_COMPARTMENT_METADATA,
-        },
-        "sample_sizes", "tsv"
-    ),
-
-    # Per-gene outputs: one row per construct, and the gene itself
-    "bootstrap_construct_pvals": AGGREGATE_FP
-    / "bootstrap"
-    / f"{BOOTSTRAP_COMBO_STEM}__constructs"
-    / "{gene}__pvals.tsv",
-    "bootstrap_gene_pvals": AGGREGATE_FP
-    / "bootstrap"
-    / f"{BOOTSTRAP_COMBO_STEM}__genes"
-    / "{gene}__pvals.tsv",
-
-    # Completion flag
-    "bootstrap_flag": AGGREGATE_FP
-    / "bootstrap"
-    / f"{BOOTSTRAP_COMBO_STEM}__bootstrap_complete.flag",
-
-    # Combined results
     "combined_construct_results": AGGREGATE_FP / "bootstrap" / get_filename(
         {
             "cell_class": "{cell_class}",

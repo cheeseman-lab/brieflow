@@ -1,5 +1,5 @@
 from lib.shared.compartment_utils import get_compartment_combo, format_rule_output
-from lib.shared.target_utils import output_to_input, map_wildcard_outputs
+from lib.shared.target_utils import output_to_input
 from lib.shared.rule_utils import get_montage_inputs, get_bootstrap_inputs
 
 
@@ -31,31 +31,60 @@ if SECOND_OBJ_DETECTION:
             "../scripts/aggregate/aggregate_cells_second_objs.py"
 
 
-# Create datasets with cell classes and channel combos
-rule split_datasets:
+# Build the single-cell object: classify each well's cells and stack the wells
+rule build_anndata:
     input:
-        # cell data (with or without secondary object features)
-        ancient(AGGREGATE_OUTPUTS["aggregate_cells_second_objs"])
-        if SECOND_OBJ_DETECTION
-        else ancient(MERGE_OUTPUTS["final_merge"]),
+        output_to_input(
+            AGGREGATE_OUTPUTS["aggregate_cells_second_objs"]
+            if SECOND_OBJ_DETECTION
+            else MERGE_OUTPUTS["final_merge"],
+            expansion_values=["plate", "well"],
+            metadata_combos=aggregate_wildcard_combos,
+            ancient_output=True,
+        ),
     priority: 100
     output:
-        map_wildcard_outputs(
-            aggregate_wildcard_combos,
-            AGGREGATE_OUTPUTS["split_datasets"][0],
-            ["cell_class", "channel_combo", "compartment_combo"],
-        ),
+        AGGREGATE_OUTPUTS_MAPPED["build_anndata"],
     params:
-        all_channels=config.get("phenotype", {}).get("channel_names"),
         metadata_cols_fp=config.get("classify", {}).get("metadata_cols_fp") or config.get("aggregate", {}).get("metadata_cols_fp"),
         classifier_path=config.get("classify", {}).get("classifier_path"),
         confidence_thresholds=config.get("classify", {}).get("confidence_thresholds"),
         class_title=config.get("classify", {}).get("class_title"),
         class_mapping=config.get("classify", {}).get("class_mapping"),
         well_annotations_fp=config.get("aggregate", {}).get("well_annotations_fp"),
+        perturbation_name_col=config.get("aggregate", {}).get("perturbation_name_col"),
+        perturbation_id_col=config.get("aggregate", {}).get("perturbation_id_col"),
+        control_key=config.get("aggregate", {}).get("control_key"),
+        batch_cols=config.get("aggregate", {}).get("batch_cols", ["plate", "well"]),
+    script:
+        "../scripts/aggregate/build_anndata.py"
+
+
+# Create one dataset per cell class, channel combo and compartment combo
+rule split_datasets:
+    input:
+        ancient(AGGREGATE_OUTPUTS["build_anndata"]),
+    priority: 100
+    output:
+        AGGREGATE_OUTPUTS_MAPPED["split_datasets"],
+    params:
+        all_channels=config.get("phenotype", {}).get("channel_names"),
         split_col=config.get("aggregate", {}).get("split_col", "class"),
-        aggregate_wildcard_combos=aggregate_wildcard_combos,
-        split_by_compartment=SPLIT_BY_COMPARTMENT,
+        compartment_combo=lambda wildcards: get_compartment_combo(
+            wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
+        ),
+        plate_wells=lambda wildcards: [
+            (row.plate, row.well)
+            for row in aggregate_wildcard_combos.astype(str).itertuples()
+            if (row.cell_class, row.channel_combo, row.compartment_combo)
+            == (
+                wildcards.cell_class,
+                wildcards.channel_combo,
+                get_compartment_combo(
+                    wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
+                ),
+            )
+        ],
         second_obj_names=list(SECOND_OBJS) if SECOND_OBJ_DETECTION else [],
     script:
         "../scripts/aggregate/split_datasets.py"
@@ -178,18 +207,7 @@ rule eval_aggregate:
         # aggregated gene data
         AGGREGATE_OUTPUTS_MAPPED["align"],
         # class merge data
-        split_datasets_paths=lambda wildcards: output_to_input(
-            AGGREGATE_OUTPUTS_MAPPED["split_datasets"],
-            wildcards={
-                "cell_class": wildcards.cell_class,
-                "channel_combo": wildcards.channel_combo,
-                "compartment_combo": get_compartment_combo(
-                    wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
-                ),
-            },
-            expansion_values=["plate", "well"],
-            metadata_combos=aggregate_wildcard_combos,
-        ),
+        split_datasets_path=AGGREGATE_OUTPUTS_MAPPED["split_datasets"][0],
     priority: 100
     output:
         AGGREGATE_OUTPUTS_MAPPED["eval_aggregate"],

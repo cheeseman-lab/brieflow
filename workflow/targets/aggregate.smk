@@ -23,19 +23,20 @@ AGGREGATE_OUTPUTS = {
             "parquet",
         ),
     ],
+    "build_anndata": [
+        AGGREGATE_FP / "anndata" / get_filename({}, "cells", "h5ad"),
+    ],
     "split_datasets": [
         AGGREGATE_FP
-        / "parquets"
+        / "anndata"
         / get_filename(
             {
-                "plate": "{plate}",
-                "well": "{well}",
                 "cell_class": "{cell_class}",
                 "channel_combo": "{channel_combo}",
                 **AGGREGATE_COMPARTMENT_METADATA,
             },
-            "merge_data",
-            "parquet",
+            "cells",
+            "h5ad",
         ),
     ],
     "filter": [
@@ -163,6 +164,7 @@ AGGREGATE_OUTPUTS = {
 
 AGGREGATE_OUTPUT_MAPPINGS = {
     "aggregate_cells_second_objs": None,
+    "build_anndata": None,
     "split_datasets": None,
     "filter": None,
     "perturbation_score_filter": None,
@@ -201,8 +203,15 @@ AGGREGATE_OUTPUTS_MAPPED = map_outputs(AGGREGATE_OUTPUTS_FILTERED, AGGREGATE_OUT
 #     & (aggregate_wildcard_combos["channel_combo"].isin(["DAPI_WGA"]))
 # ]
 
-AGGREGATE_TARGETS_ALL = outputs_to_targets(
-    AGGREGATE_OUTPUTS_FILTERED, aggregate_wildcard_combos, AGGREGATE_OUTPUT_MAPPINGS_FILTERED
+# Outputs without plate/well wildcards expand once per plate/well row; keep each once
+AGGREGATE_TARGETS_ALL = list(
+    dict.fromkeys(
+        outputs_to_targets(
+            AGGREGATE_OUTPUTS_FILTERED,
+            aggregate_wildcard_combos,
+            AGGREGATE_OUTPUT_MAPPINGS_FILTERED,
+        )
+    )
 )
 
 

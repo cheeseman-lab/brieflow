@@ -1,5 +1,6 @@
 """Generate metrics for a brieflow run."""
 
+import anndata as ad
 import pandas as pd
 from pathlib import Path
 import numpy as np
@@ -403,22 +404,19 @@ def _get_single_aggregate_stats(
     feature_cols = [col for col in aggregated.columns if col.startswith("PC_")]
     feature_count = len(feature_cols)
 
-    # Count total cells from merge_data parquets (pre-filter)
-    # Use direct path instead of recursive glob for speed
-    merge_data_dir = aggregate_dir / "parquets"
+    # Count total cells in the combo object (pre-filter)
+    combo_cells = ad.read_h5ad(
+        aggregate_dir / "anndata" / get_filename(data_location, "cells", "h5ad"),
+        backed="r",
+    )
+    total_pre_filtered_cells = combo_cells.n_obs
+    combo_cells.file.close()
+
     well_data_location = {
         "plate": "*",
         "well": "*",
         **data_location,
     }
-    merge_data_paths = list(
-        merge_data_dir.glob(get_filename(well_data_location, "merge_data", "parquet"))
-    )
-
-    total_pre_filtered_cells = 0
-    for path in merge_data_paths:
-        parquet_file = pq.ParquetFile(path)
-        total_pre_filtered_cells += parquet_file.metadata.num_rows
 
     # Count filtered cells from parquet metadata (fast)
     filtered_dir = aggregate_dir / "parquets"

@@ -30,7 +30,7 @@ classifier = CellClassifier.load(classifier_path)
 if classifier is None:
     print("No classifier specified - skipping cell classification")
 
-# Classify one well at a time, as 1.5.2 did, which also bounds memory
+# Classify one well at a time in plate, well order, as 1.5.2 did; the wells are then stacked in memory
 well_metadata, well_features = [], []
 for cell_data_path in cell_data_paths:
     cell_data = read_parquet(cell_data_path)
@@ -56,13 +56,18 @@ for cell_data_path in cell_data_paths:
     well_metadata.append(metadata)
     well_features.append(features)
 
+metadata = pd.concat(well_metadata, ignore_index=True)
+features = pd.concat(well_features, ignore_index=True)
+del well_metadata, well_features
+
 adata = to_anndata(
-    pd.concat(well_metadata, ignore_index=True),
-    pd.concat(well_features, ignore_index=True),
+    metadata,
+    features,
     snakemake.params.perturbation_name_col,
     snakemake.params.perturbation_id_col,
     snakemake.params.control_key,
     snakemake.params.batch_cols,
 )
+del metadata, features
 print(f"Single-cell object: {adata.n_obs} cells x {adata.n_vars} features")
 mt.io.write(adata, snakemake.output[0])

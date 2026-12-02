@@ -15,6 +15,7 @@ from lib.aggregate.cell_data_utils import (
     compartment_combo_subset,
     control_mask,
     parse_channel_combo,
+    plate_well_order,
 )
 
 
@@ -44,8 +45,10 @@ def to_anndata(
             Metadata_Label, stamped at object resolution with feature_kind "measurement".
     """
     order = plate_well_order(metadata)
-    metadata = metadata.iloc[order].reset_index(drop=True)
-    features = features.iloc[order].reset_index(drop=True)
+    if not np.array_equal(order, np.arange(len(order))):
+        metadata = metadata.iloc[order]
+        features = features.iloc[order]
+    metadata = metadata.reset_index(drop=True)
 
     labelled, _ = prepare_alignment_data(
         metadata,
@@ -81,16 +84,23 @@ def to_anndata(
         {"brieflow_dtype": features.dtypes.astype(str).to_numpy()},
         index=features.columns,
     )
-    adata = ad.AnnData(X=features.to_numpy(dtype=np.float64), obs=obs, var=var)
+    adata = ad.AnnData(obs=obs, var=var)
     # merge can match several SBS reads to one phenotype cell; those rows get suffixed names
     adata.obs_names_make_unique()
     adata.uns["brieflow"] = {
         "metadata_cols": list(metadata.columns),
         "metadata_dtypes": metadata.dtypes.astype(str).tolist(),
     }
-    mt.io.stamp(
-        adata, resolution="object", feature_kind="measurement", object_type="cell"
+    # stamp validates a full copy of the object, so X joins after it and is checked in place
+    adata = mt.io.stamp(
+        adata,
+        resolution="object",
+        feature_kind="measurement",
+        object_type="cell",
+        copy=True,
     )
+    adata.X = features.to_numpy(dtype=np.float64)
+    mt.io.validate(adata, raise_on_error=True)
     return adata
 
 
@@ -176,17 +186,3 @@ def combo_subset(
 
     subset = adata[rows, columns]
     return subset.to_memory() if adata.isbacked else subset.copy()
-
-
-def plate_well_order(metadata: pd.DataFrame) -> np.ndarray:
-    """Positions that sort rows by plate, then well (A2 before A10), keeping input order within a well."""
-    wells = metadata["well"].astype(str)
-    parts = wells.str.extract(r"^([A-Za-z]*)(\d*)$")
-    keys = pd.DataFrame(
-        {
-            "plate": metadata["plate"].to_numpy(),
-            "row": parts[0].fillna(wells).to_numpy(),
-            "number": pd.to_numeric(parts[1], errors="coerce").fillna(-1).to_numpy(),
-        }
-    )
-    return keys.sort_values(["plate", "row", "number"], kind="stable").index.to_numpy()

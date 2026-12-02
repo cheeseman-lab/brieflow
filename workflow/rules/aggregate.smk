@@ -1,3 +1,4 @@
+from lib.aggregate.cell_data_utils import plate_well_order
 from lib.shared.compartment_utils import get_compartment_combo, format_rule_output
 from lib.shared.target_utils import output_to_input
 from lib.shared.rule_utils import get_montage_inputs, get_bootstrap_inputs
@@ -39,7 +40,9 @@ rule build_anndata:
             if SECOND_OBJ_DETECTION
             else MERGE_OUTPUTS["final_merge"],
             expansion_values=["plate", "well"],
-            metadata_combos=aggregate_wildcard_combos,
+            metadata_combos=aggregate_wildcard_combos.iloc[
+                plate_well_order(aggregate_wildcard_combos)
+            ],
             ancient_output=True,
         ),
     priority: 100

@@ -140,6 +140,29 @@ def join_well_annotations(metadata, well_annotations_fp):
     return joined
 
 
+def plate_well_order(table):
+    """Return the row positions that sort a table by plate, then well, keeping row order within a well.
+
+    Wells sort by row letters, then column number, so A2 comes before A10.
+
+    Args:
+        table (pd.DataFrame): Table with plate and well columns.
+
+    Returns:
+        np.ndarray: Row positions in plate, well order.
+    """
+    wells = table["well"].astype(str)
+    parts = wells.str.extract(r"^([A-Za-z]*)(\d*)$")
+    keys = pd.DataFrame(
+        {
+            "plate": table["plate"].to_numpy(),
+            "row": parts[0].fillna(wells).to_numpy(),
+            "number": pd.to_numeric(parts[1], errors="coerce").fillna(-1).to_numpy(),
+        }
+    )
+    return keys.sort_values(["plate", "row", "number"], kind="stable").index.to_numpy()
+
+
 RESERVED_METADATA_PREFIXES = ("offset_",)
 # per-cell segmentation records (secondary object labels, nuclei count); not features
 RESERVED_METADATA_COLS = ("second_obj_ids", "num_nuclei")

@@ -1,141 +1,76 @@
-"""This module provides functionality for aggregating embeddings based on metadata.
+"""Aggregate the aligned cells to one TVN profile per perturbation with mantispy.
 
-It includes a function to apply mean or median aggregation to replicate embeddings
-for each perturbation, along with returning metadata containing perturbation labels
-and cell counts.
+Available functions:
+- aggregate_perturbations: Filter cells on perturbation score, then take each perturbation's median or mean profile
 """
 
+import anndata as ad
+import mantispy as mt
 import numpy as np
 import pandas as pd
 
-from lib.aggregate.cell_data_utils import GROUP_KEY_SEP
+from lib.aggregate.feature_table import _profile_table
 
 
-def aggregate(
-    embeddings: np.ndarray,
-    metadata: pd.DataFrame,
-    pert_col: str,
-    method="mean",
-    ps_probability_threshold=None,
-    ps_percentile_threshold=None,
-    group_cols: list = None,
-    carry_cols: list[str] | None = None,
-) -> tuple[np.ndarray, pd.DataFrame]:
-    """Apply mean or median aggregation to replicate embeddings and perturbation scores for each perturbation.
+def aggregate_perturbations(
+    adata: ad.AnnData,
+    perturbation_name_col: str,
+    method: str = "median",
+    ps_probability_threshold: float | None = None,
+    ps_percentile_threshold: float | None = None,
+) -> pd.DataFrame:
+    """Aggregate the aligned cells' TVN components to one row per perturbation.
 
-    Rows with perturbation_score below the threshold are dropped (NaNs kept). The function
-    returns aggregated embeddings and metadata with perturbation labels, cell counts, and
-    aggregated perturbation scores.
+    Cells whose perturbation_score is below a threshold are dropped (missing scores kept), then
+    mt.tl.aggregate takes each Metadata_Label group's median or mean of obsm["X_tvn"].
 
     Args:
-        embeddings (numpy.ndarray): The embeddings to be aggregated.
-        metadata (pandas.DataFrame): The metadata containing information about the embeddings.
-        pert_col (str): The column in the metadata containing perturbation information.
-        group_cols (list, optional): Additional metadata columns to aggregate within, so a
-            point becomes perturbation x these columns (e.g. ["treatment"]). Defaults to None.
-        method (str, optional): The aggregation method to use. Must be either "mean" or "median".
-            Defaults to "mean".
-        ps_probability_threshold (float, optional): Threshold for filtering based on perturbation score.
-        ps_percentile_threshold (float, optional): Percentile threshold for filtering based on perturbation score.
-        carry_cols (list[str], optional): Metadata columns functionally determined by
-            `pert_col` to preserve (one value per group) in the output. Typical use:
-            when `pert_col` is a construct ID (e.g. `cell_barcode_0`), carry the
-            human-readable gene symbol (`gene_symbol_0`) through so downstream
-            clustering / benchmarking / lookups can match by gene name. Raises
-            ValueError if a carry_col is missing from metadata or has more than one
-            unique value within a group.
+        adata (ad.AnnData): Aligned cells with obsm["X_tvn"], Metadata_Label (the perturbation
+            name, controls renamed "<name>_<id>"), perturbation_score and perturbation_auc.
+        perturbation_name_col (str): Name of the perturbation column in the output.
+        method (str): "median" or "mean", passed to mt.tl.aggregate as func.
+        ps_probability_threshold (float | None): Minimum perturbation_score a cell keeps.
+        ps_percentile_threshold (float | None): Minimum perturbation_score as a quantile (0-1)
+            of the scores left after the probability threshold.
 
     Returns:
-        tuple:
-            - numpy.ndarray: Aggregated embeddings.
-            - pandas.DataFrame: Metadata with perturbation labels, cell counts,
-              and aggregated perturbation scores.
+        pd.DataFrame: brieflow 1.5.2's aggregated table: perturbation_name_col, cell_count,
+            perturbation_auc, aggregated_perturbation_score when a threshold is set, then
+            PC_0 ... PC_n; one row per perturbation, by decreasing cell_count.
     """
-    aggregated_embeddings = []
-    aggregated_metadata = []
-
-    metadata = metadata.reset_index(drop=True)
-    aggr_func = (
-        np.mean if method == "mean" else np.median if method == "median" else None
+    thresholded = (
+        ps_probability_threshold is not None or ps_percentile_threshold is not None
     )
-    if aggr_func is None:
-        raise ValueError(f"Invalid aggregation method: {method}")
+    if thresholded:
+        score = adata.obs["perturbation_score"].to_numpy()
+        keep = np.ones(adata.n_obs, dtype=bool)
+        if ps_probability_threshold is not None:
+            keep &= np.isnan(score) | (score >= ps_probability_threshold)
+        if ps_percentile_threshold is not None:
+            cutoff = np.nanpercentile(score[keep], ps_percentile_threshold * 100)
+            keep &= np.isnan(score) | (score >= cutoff)
+        if not keep.any():
+            raise ValueError("No cells left after the perturbation score thresholds")
+        adata = adata[keep].copy()
+        adata.obsm["perturbation_score"] = score[keep, None]
 
-    if carry_cols is None:
-        carry_cols = []
-    else:
-        missing = [c for c in carry_cols if c not in metadata.columns]
-        if missing:
-            raise ValueError(
-                f"carry_cols not found in metadata: {missing}. "
-                f"Available columns: {list(metadata.columns)}"
-            )
-        overlap = [c for c in carry_cols if c == pert_col]
-        if overlap:
-            raise ValueError(
-                f"carry_cols overlap with pert_col: {overlap}. Remove duplicates."
-            )
-
-    # filter by ps_probability_threshold; keep NaNs
-    if ps_probability_threshold is not None:
-        mask = metadata["perturbation_score"].isna() | (
-            metadata["perturbation_score"] >= ps_probability_threshold
+    by = ["Metadata_Label"]
+    profiles = mt.tl.aggregate(adata, by=by, func=method, min_cells=1, use_rep="X_tvn")
+    # mantispy sorts groups by the label's categories; 1.5.2's groupby sorted the names
+    order = np.argsort(np.asarray(profiles.obs["Metadata_Label"], dtype=object))
+    table = _profile_table(profiles, {"Metadata_Label": perturbation_name_col}, order)
+    table.columns = [*table.columns[:2], *(f"PC_{i}" for i in range(profiles.n_vars))]
+    table.insert(
+        2, "perturbation_auc", profiles.obs["perturbation_auc"].to_numpy()[order]
+    )
+    if thresholded:
+        scores = mt.tl.aggregate(
+            adata, by=by, func=method, min_cells=1, use_rep="perturbation_score"
         )
-        metadata = metadata.loc[mask].reset_index(drop=True)
-        embeddings = embeddings[mask.to_numpy(), :]
-
-    # filter by ps_percentile_threshold; keep NaNs
-    if ps_percentile_threshold is not None:
-        threshold_value = np.nanpercentile(
-            metadata["perturbation_score"], ps_percentile_threshold * 100
+        # float64 as 1.5.2 wrote it: its float32 medians and the NaN of unscored groups
+        table.insert(
+            3,
+            "aggregated_perturbation_score",
+            np.asarray(scores.X)[order, 0].astype(np.float64),
         )
-        mask = metadata["perturbation_score"].isna() | (
-            metadata["perturbation_score"] >= threshold_value
-        )
-        metadata = metadata.loc[mask].reset_index(drop=True)
-        embeddings = embeddings[mask.to_numpy(), :]
-
-    group_keys = [pert_col] + list(group_cols or [])
-    grouping = metadata.groupby(group_keys)
-    for keys, group in grouping:
-        final_emb = aggr_func(embeddings[group.index.values, :], axis=0)
-        aggregated_embeddings.append(final_emb)
-
-        # groupby yields a scalar key for one column and a tuple for several
-        keys = keys if isinstance(keys, tuple) else (keys,)
-        agg_meta = dict(zip(group_keys, keys))
-
-        # pert_col carries the composite so it stays unique as an obs name and matches the
-        # bootstrap tables; the group columns are kept alongside it for grouping downstream
-        if group_cols:
-            agg_meta[pert_col] = GROUP_KEY_SEP.join(str(key) for key in keys)
-
-        agg_meta["cell_count"] = len(group)
-
-        # Always include perturbation_auc if present (needed for gene-level filtering in clustering)
-        if "perturbation_auc" in metadata.columns:
-            agg_meta["perturbation_auc"] = group["perturbation_auc"].iloc[0]
-
-        # Carry through columns that are functionally determined by pert_col.
-        for c in carry_cols:
-            nuniq = group[c].nunique(dropna=False)
-            if nuniq > 1:
-                raise ValueError(
-                    f"carry_col {c!r} has {nuniq} unique values within group "
-                    f"{pert_col}={agg_meta[pert_col]!r}; not functionally determined by {pert_col}."
-                )
-            agg_meta[c] = group[c].iloc[0]
-
-        if ps_probability_threshold is not None or ps_percentile_threshold is not None:
-            # aggregate perturbation score with same function
-            pert_score = (
-                aggr_func(group["perturbation_score"].dropna())
-                if not group["perturbation_score"].isna().all()
-                else np.nan
-            )
-
-            agg_meta["aggregated_perturbation_score"] = pert_score
-
-        aggregated_metadata.append(agg_meta)
-
-    return np.vstack(aggregated_embeddings), pd.DataFrame(aggregated_metadata)
+    return table.sort_values("cell_count", ascending=False).reset_index(drop=True)

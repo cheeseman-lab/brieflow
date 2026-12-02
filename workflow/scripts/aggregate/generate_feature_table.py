@@ -69,7 +69,6 @@ metadata_cols += [col for col in group_cols if col not in metadata_cols]
 existing_metadata_cols, feature_cols, _pool_report = harmonize_cell_data(
     cell_data,
     metadata_cols,
-    filtered.uns["brieflow"].get("dropped_by_well", {}),
     drop_cols_threshold=snakemake.params.get("drop_cols_threshold"),
 )
 

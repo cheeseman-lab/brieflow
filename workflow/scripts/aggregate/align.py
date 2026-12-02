@@ -59,7 +59,6 @@ metadata_cols = load_metadata_cols(snakemake.params.metadata_cols_fp, use_classi
 kept_metadata_cols, kept_feature_cols, _pool_report = harmonize_cell_data(
     cell_data,
     metadata_cols,
-    filtered.uns["brieflow"].get("dropped_by_well", {}),
     drop_cols_threshold=snakemake.params.get("drop_cols_threshold"),
 )
 scan_cols = cell_data.columns.get_indexer(kept_metadata_cols + kept_feature_cols)

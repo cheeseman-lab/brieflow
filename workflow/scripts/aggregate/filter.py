@@ -2,7 +2,7 @@ import mantispy as mt
 
 from lib.aggregate.anndata_io import to_anndata, to_cell_data
 from lib.aggregate.cell_data_utils import load_metadata_cols, split_cell_data
-from lib.aggregate.filter import filter_by_well
+from lib.aggregate.filter import filter_by_well, filter_tables
 
 # Validate required params
 for _param_name in [
@@ -24,22 +24,14 @@ metadata_cols = load_metadata_cols(
 metadata, features = split_cell_data(to_cell_data(combo_cells), metadata_cols)
 del combo_cells
 
-# Filter each plate/well on its own cells; stack the wells in combo-table order, as 1.5.2 pooled them
-metadata, features, dropped_by_well, empty_wells = filter_by_well(
+# Query and perturbation filters; stack the wells in combo-table order, as 1.5.2 pooled them
+metadata, features = filter_tables(
     metadata,
     features,
-    ["plate", "well"],
-    wells=snakemake.params.plate_wells,
-    filter_queries=snakemake.params.filter_queries,
-    perturbation_name_col=snakemake.params.perturbation_name_col,
-    drop_cols_threshold=snakemake.params.drop_cols_threshold,
-    drop_rows_threshold=snakemake.params.drop_rows_threshold,
-    impute=snakemake.params.impute,
-    channel_names=snakemake.params.channel_names,
-    contamination=snakemake.params.contamination,
+    snakemake.params.plate_wells,
+    snakemake.params.filter_queries,
+    snakemake.params.perturbation_name_col,
 )
-
-# Save filtered data
 filtered = to_anndata(
     metadata,
     features,
@@ -50,7 +42,17 @@ filtered = to_anndata(
     sort_wells=False,
 )
 del metadata, features
-filtered.uns["brieflow"]["dropped_by_well"] = dropped_by_well
-filtered.uns["brieflow"]["empty_wells"] = empty_wells
+
+# Missing values, KNN imputation and intensity outliers with mantispy, within each plate/well
+filtered = filter_by_well(
+    filtered,
+    drop_cols_threshold=snakemake.params.drop_cols_threshold,
+    drop_rows_threshold=snakemake.params.drop_rows_threshold,
+    impute=snakemake.params.impute,
+    channel_names=snakemake.params.channel_names,
+    contamination=snakemake.params.contamination,
+)
+
+# Save filtered data
 print(f"Filtered object: {filtered.n_obs} cells x {filtered.n_vars} features")
 mt.io.write(filtered, snakemake.output[0])

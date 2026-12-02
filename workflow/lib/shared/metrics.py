@@ -474,14 +474,13 @@ def _calculate_batch_effects(
         aggregate_dir / "anndata" / get_filename(combo_location, "filtered", "h5ad"),
         backed="r",
     )
-    dropped_by_well = filtered_cells.uns["brieflow"].get("dropped_by_well", {})
     cell_wells = (
         filtered_cells.obs["plate"].astype(str)
         + "_"
         + filtered_cells.obs["well"].astype(str)
     ).to_numpy()
     wells = list(dict.fromkeys(cell_wells))
-    well_subset = (filtered_cells, cell_wells, dropped_by_well)
+    well_subset = (filtered_cells, cell_wells)
 
     # Load filtered data - sample from a subset of wells to avoid
     # reading a tiny number of rows from each
@@ -592,13 +591,12 @@ def _calculate_batch_effects(
     }
 
 
-def _load_well_subset(filtered_cells, cell_wells, dropped_by_well, well, n_rows):
+def _load_well_subset(filtered_cells, cell_wells, well, n_rows):
     """A sample of one well's rows of a filtered object, as load_parquet_subset read the well's filtered parquet.
 
     Args:
         filtered_cells: Filtered object, backed.
         cell_wells (np.ndarray): "plate_well" of each of its rows.
-        dropped_by_well (dict): Features each well dropped; they were absent from its parquet.
         well (str): The well to sample.
         n_rows (int): Number of rows to get.
 
@@ -609,8 +607,7 @@ def _load_well_subset(filtered_cells, cell_wells, dropped_by_well, well, n_rows)
 
     positions = np.flatnonzero(cell_wells == well)
     rows = positions[_subset_rows(len(positions), n_rows)]
-    well_data = to_cell_data(filtered_cells[rows].to_memory())
-    return well_data.drop(columns=list(dropped_by_well.get(well, [])))
+    return to_cell_data(filtered_cells[rows].to_memory())
 
 
 def _subset_rows(total_rows, n_rows, seed=42):

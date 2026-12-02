@@ -169,36 +169,27 @@ def to_cell_data(adata: ad.AnnData, rep: str | None = None) -> pd.DataFrame:
 
 
 def to_well_tables(adata: ad.AnnData, wells: list[tuple]) -> list[pd.DataFrame]:
-    """Recover the per-well tables brieflow 1.5.2's filter wrote, from a filtered object.
+    """Split a filtered object into the per-well tables brieflow 1.5.2's filter wrote.
 
     Args:
-        adata (ad.AnnData): Object written by filter, with uns["brieflow"]["dropped_by_well"]
-            and uns["brieflow"]["empty_wells"].
+        adata (ad.AnnData): Object written by filter.
         wells (list[tuple]): (plate, well) pairs; a well without cells gives a table without
-            rows, with the columns and dtypes of the empty file 1.5.2 wrote for it.
+            rows, with the object's columns.
 
     Returns:
-        list[pd.DataFrame]: One table per listed well, metadata then features, without the
-            features that well dropped.
+        list[pd.DataFrame]: One table per listed well, metadata then features.
     """
     cell_data = to_cell_data(adata)
-    dropped_by_well = adata.uns["brieflow"].get("dropped_by_well", {})
-    empty_wells = adata.uns["brieflow"].get("empty_wells", {})
     names = (
         cell_data["plate"].astype(str) + "_" + cell_data["well"].astype(str)
     ).to_numpy()
     positions = pd.Series(np.arange(len(names))).groupby(names).indices
-    tables = []
-    for plate, well in wells:
-        name = f"{plate}_{well}"
-        if name in empty_wells:
-            schema = zip(empty_wells[name]["columns"], empty_wells[name]["dtypes"])
-            tables.append(pd.DataFrame({c: pd.Series(dtype=d) for c, d in schema}))
-            continue
-        dropped = list(dropped_by_well.get(name, []))
-        rows = positions.get(name, np.array([], dtype=int))
-        tables.append(cell_data.iloc[rows].drop(columns=dropped).reset_index(drop=True))
-    return tables
+    return [
+        cell_data.iloc[
+            positions.get(f"{plate}_{well}", np.array([], dtype=int))
+        ].reset_index(drop=True)
+        for plate, well in wells
+    ]
 
 
 def from_tables(

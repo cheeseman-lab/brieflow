@@ -4,6 +4,8 @@ The single-cell object keeps brieflow's feature names as var_names and every bri
 metadata column in obs under its own name, next to the Metadata_ columns mantispy reads.
 """
 
+import copy
+
 import anndata as ad
 import mantispy as mt
 import numpy as np
@@ -62,11 +64,7 @@ def to_anndata(
         metadata[perturbation_name_col], control_key, match="startswith"
     ).to_numpy()
 
-    obs = metadata.copy()
-    # h5ad writes a boolean column with missing values only as pandas' nullable boolean
-    for col in obs.columns[obs.dtypes == object]:
-        if pd.api.types.infer_dtype(obs[col], skipna=True) == "boolean":
-            obs[col] = obs[col].astype("boolean")
+    obs = _writable_obs(metadata)
     obs["Metadata_Plate"] = metadata["plate"].to_numpy()
     obs["Metadata_Well"] = metadata["well"].to_numpy()
     obs["Metadata_Gene"] = metadata[perturbation_name_col].to_numpy()
@@ -87,10 +85,7 @@ def to_anndata(
     adata = ad.AnnData(obs=obs, var=var)
     # merge can match several SBS reads to one phenotype cell; those rows get suffixed names
     adata.obs_names_make_unique()
-    adata.uns["brieflow"] = {
-        "metadata_cols": list(metadata.columns),
-        "metadata_dtypes": metadata.dtypes.astype(str).tolist(),
-    }
+    adata.uns["brieflow"] = _metadata_record(metadata)
     # stamp validates a full copy of the object, so X joins after it and is checked in place
     adata = mt.io.stamp(
         adata,
@@ -117,18 +112,7 @@ def to_tables(
         tuple: (metadata, features) with the added Metadata_ columns removed and the
             original dtypes restored; with rep, the features are named PC_0 ... PC_n.
     """
-    record = adata.uns["brieflow"]
-    metadata_dtypes = dict(zip(record["metadata_cols"], record["metadata_dtypes"]))
-    metadata = (
-        pd.DataFrame(adata.obs[list(metadata_dtypes)])
-        .reset_index(drop=True)
-        .astype(metadata_dtypes)
-    )
-    # missing text and nullable-boolean values come back as None, as parquet reads them
-    object_cols = [col for col, dtype in metadata_dtypes.items() if dtype == "object"]
-    metadata[object_cols] = metadata[object_cols].where(
-        metadata[object_cols].notna(), None
-    )
+    metadata = to_metadata(adata)
 
     if rep is not None:
         embedding = np.asarray(adata.obsm[rep])
@@ -141,6 +125,100 @@ def to_tables(
         dict(zip(adata.var_names, adata.var["brieflow_dtype"]))
     )
     return metadata, features
+
+
+def to_metadata(adata: ad.AnnData) -> pd.DataFrame:
+    """Recover brieflow's metadata table from an object's obs, as to_tables does, without reading X.
+
+    Args:
+        adata (ad.AnnData): Object built by to_anndata or from_tables, in memory or backed.
+
+    Returns:
+        pd.DataFrame: The metadata with the added Metadata_ columns removed and the original
+            dtypes restored.
+    """
+    record = adata.uns["brieflow"]
+    metadata_dtypes = dict(zip(record["metadata_cols"], record["metadata_dtypes"]))
+    metadata = (
+        pd.DataFrame(adata.obs[list(metadata_dtypes)])
+        .reset_index(drop=True)
+        .astype(metadata_dtypes)
+    )
+    # missing text and nullable-boolean values come back as None, as parquet reads them
+    object_cols = [col for col, dtype in metadata_dtypes.items() if dtype == "object"]
+    metadata[object_cols] = metadata[object_cols].where(
+        metadata[object_cols].notna(), None
+    )
+    return metadata
+
+
+def to_cell_data(adata: ad.AnnData, rep: str | None = None) -> pd.DataFrame:
+    """Recover the single table brieflow wrote to parquet: to_tables' metadata, then features.
+
+    Args:
+        adata (ad.AnnData): Object built by to_anndata or from_tables, or a subset of one.
+        rep (str | None): obsm key to return as features instead of X, e.g. "X_tvn".
+
+    Returns:
+        pd.DataFrame: Metadata and feature columns side by side, sharing to_tables' memory.
+    """
+    return pd.concat(to_tables(adata, rep), axis=1, copy=False)
+
+
+def from_tables(
+    like: ad.AnnData,
+    rows: np.ndarray,
+    metadata: pd.DataFrame,
+    features: pd.DataFrame,
+    rep: str | None = None,
+) -> ad.AnnData:
+    """Build an object from brieflow tables computed on some of another object's cells.
+
+    Args:
+        like (ad.AnnData): Object built by to_anndata that the tables were computed from.
+        rows (np.ndarray): Position in like of each table row.
+        metadata (pd.DataFrame): The rows' brieflow metadata; it replaces like's.
+        features (pd.DataFrame): The rows' features, stored as X. Without rep they must be
+            features of like, and keep its var annotation.
+        rep (str | None): obsm key that also holds the features, for an embedding such as
+            "X_tvn"; X then holds the embedding under the feature names given.
+
+    Returns:
+        ad.AnnData: Stamped object with like's obs_names and Metadata_ columns for those
+            rows, the brieflow metadata in obs and the features, which to_tables returns.
+    """
+    added = [
+        col
+        for col in like.obs.columns
+        if col not in like.uns["brieflow"]["metadata_cols"]
+    ]
+    obs = pd.concat(
+        [
+            _writable_obs(metadata).set_axis(like.obs_names[rows]),
+            like.obs.iloc[rows][added],
+        ],
+        axis=1,
+    )
+    var_dtypes = features.dtypes.astype(str).to_numpy()
+    if rep is None:
+        var = like.var.loc[features.columns].copy()
+        var["brieflow_dtype"] = var_dtypes
+        adata = ad.AnnData(
+            X=features.to_numpy(), obs=obs, var=var, uns=copy.deepcopy(dict(like.uns))
+        )
+    else:
+        adata = mt.io.from_embedding(
+            features.to_numpy(),
+            obs=obs,
+            resolution="object",
+            feature_kind="embedding",
+            var_names=features.columns,
+        )
+        adata.var["brieflow_dtype"] = var_dtypes
+        adata.obsm[rep] = adata.X
+    adata.uns["brieflow"] = _metadata_record(metadata)
+    mt.io.validate(adata, raise_on_error=True)
+    return adata
 
 
 def combo_subset(
@@ -186,3 +264,20 @@ def combo_subset(
 
     subset = adata[rows, columns]
     return subset.to_memory() if adata.isbacked else subset.copy()
+
+
+def _writable_obs(metadata: pd.DataFrame) -> pd.DataFrame:
+    """A copy of metadata that h5ad can write: boolean columns with missing values as nullable booleans."""
+    obs = metadata.copy()
+    for col in obs.columns[obs.dtypes == object]:
+        if pd.api.types.infer_dtype(obs[col], skipna=True) == "boolean":
+            obs[col] = obs[col].astype("boolean")
+    return obs
+
+
+def _metadata_record(metadata: pd.DataFrame) -> dict:
+    """What to_tables needs to recover metadata: its columns, in order, and their dtypes."""
+    return {
+        "metadata_cols": list(metadata.columns),
+        "metadata_dtypes": metadata.dtypes.astype(str).tolist(),
+    }

@@ -2,20 +2,19 @@ import math
 import gc
 import warnings
 
-import pyarrow as pa
-import pyarrow.parquet as pq
+import mantispy as mt
 import pandas as pd
 from sklearn.decomposition import PCA
 import numpy as np
 
+from lib.aggregate.anndata_io import from_tables, to_cell_data
 from lib.aggregate.cell_data_utils import load_metadata_cols, split_cell_data
-from lib.shared.parquet_io import pool_dataset
 from lib.aggregate.align import (
     prepare_alignment_data,
     centerscale_by_batch,
     tvn_on_controls,
 )
-from lib.aggregate.filter import harmonize_pool_schema
+from lib.aggregate.filter import harmonize_cell_data
 from lib.aggregate.perturbation_score import perturbation_score
 
 warnings.filterwarnings(
@@ -34,22 +33,18 @@ for _param_name in ["metadata_cols_fp", "perturbation_name_col", "control_key"]:
 ## Step 1: Create PCA transformation
 PCA_SUBSET = 100000
 
-# Filter out empty parquet files to avoid schema conflicts
-non_empty_paths = [
-    p for p in snakemake.input.filtered_paths if pq.read_metadata(p).num_rows > 0
-]
+# Load the filtered cells
+filtered = mt.io.read(snakemake.input[0])
 
-if len(non_empty_paths) == 0:
+if filtered.n_obs == 0:
     print("WARNING: No cells in input, writing empty output")
-    pq.write_table(pa.table({}), snakemake.output[0])
+    mt.io.write(filtered, snakemake.output[0])
     exit(0)
 
-# Load full dataset as logical PyArrow dataset (only non-empty files)
-cell_dataset = pool_dataset(non_empty_paths)
-total_rows = cell_dataset.count_rows()
-print(
-    f"Number of rows across {len(non_empty_paths)} non-empty parquet files: {total_rows}"
-)
+cell_data = to_cell_data(filtered)
+filtered.X = None
+total_rows = len(cell_data)
+print(f"Number of rows across all wells: {total_rows}")
 
 # Choose random row indices
 n_sample = min(PCA_SUBSET, total_rows)
@@ -61,19 +56,17 @@ use_classifier = snakemake.params.use_classifier
 metadata_cols = load_metadata_cols(snakemake.params.metadata_cols_fp, use_classifier)
 
 # Harmonize the pool's column set once (drop partial cols, apply pool-level drop_cols_threshold).
-kept_metadata_cols, kept_feature_cols, _pool_report = harmonize_pool_schema(
-    non_empty_paths,
+kept_metadata_cols, kept_feature_cols, _pool_report = harmonize_cell_data(
+    cell_data,
     metadata_cols,
+    filtered.uns["brieflow"].get("dropped_by_well", {}),
     drop_cols_threshold=snakemake.params.get("drop_cols_threshold"),
 )
-scan_cols = kept_metadata_cols + kept_feature_cols
+scan_cols = cell_data.columns.get_indexer(kept_metadata_cols + kept_feature_cols)
 
 # load sample df
-sample_df = (
-    cell_dataset.scanner(columns=scan_cols)
-    .take(random_indices)
-    .to_pandas(use_threads=True, memory_pool=None)
-)
+sample_df = cell_data.iloc[random_indices, scan_cols]
+sample_df.index = pd.RangeIndex(len(sample_df))
 
 # Drop rows with residual NaN so the PCA training sample is clean.
 _sample_pre = len(sample_df)
@@ -106,18 +99,16 @@ subset_indices = [
 ]
 
 # Process each batch
-writer = None
+aligned_rows, aligned_metadata, aligned_features = [], [], []
 for i, indices in enumerate(subset_indices):
     print(f"Processing subset {i + 1}/{num_align_batches} with {len(indices)} cells")
 
-    subset_df = (
-        cell_dataset.scanner(columns=scan_cols)
-        .take(pa.array(indices))
-        .to_pandas(use_threads=True, memory_pool=None)
-    )
+    subset_df = cell_data.iloc[indices, scan_cols]
+    subset_df.index = pd.RangeIndex(len(subset_df))
     # Drop any residual per-row NaN.
     _pre = len(subset_df)
-    subset_df = subset_df.dropna(subset=kept_feature_cols).reset_index(drop=True)
+    complete = subset_df[kept_feature_cols].notna().all(axis=1).to_numpy()
+    subset_df = subset_df[complete].reset_index(drop=True)
     if len(subset_df) < _pre:
         print(
             f"[pool] dropped {_pre - len(subset_df)} rows with residual NaN "
@@ -169,18 +160,18 @@ for i, indices in enumerate(subset_indices):
     )
 
     feature_columns = [f"PC_{j}" for j in range(features.shape[1])]
-    features = pd.DataFrame(features, index=metadata.index, columns=feature_columns)
-    aligned_cell_data = pd.concat([metadata, features], axis=1)
+    aligned_rows.append(indices[complete])
+    aligned_metadata.append(metadata.reset_index(drop=True))
+    aligned_features.append(pd.DataFrame(features, columns=feature_columns))
     del features
     gc.collect()
 
-    # Convert to Arrow table and write chunk
-    aligned_cell_data = pa.Table.from_pandas(aligned_cell_data, preserve_index=False)
-    if writer is None:
-        writer = pq.ParquetWriter(snakemake.output[0], aligned_cell_data.schema)
-    # an integer column with nulls in one batch arrives as float; match the first batch
-    writer.write_table(aligned_cell_data.cast(writer.schema, safe=False))
-
-# Close writer
-if writer is not None:
-    writer.close()
+# Save the aligned cells, the TVN embedding in obsm["X_tvn"]
+aligned = from_tables(
+    filtered,
+    np.concatenate(aligned_rows),
+    pd.concat(aligned_metadata, ignore_index=True),
+    pd.concat(aligned_features, ignore_index=True),
+    rep="X_tvn",
+)
+mt.io.write(aligned, snakemake.output[0])

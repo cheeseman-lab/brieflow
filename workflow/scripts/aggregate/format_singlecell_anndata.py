@@ -3,7 +3,9 @@ import re
 import numpy as np
 import pandas as pd
 import anndata as ad
+import mantispy as mt
 
+from lib.aggregate.anndata_io import to_cell_data
 from lib.aggregate.cell_data_utils import (
     load_metadata_cols,
     control_mask,
@@ -60,13 +62,12 @@ STAGE_DROP_COLS = {"x_pos_phenotype", "y_pos_phenotype", "x_pos_sbs", "y_pos_sbs
 # Load metadata cols from TSV + optional classifier cols
 metadata_cols = load_metadata_cols(metadata_cols_fp, use_classifier)
 
-# Load and concatenate all filtered parquets (one per cell_class × plate × well).
-# These are RAW features (pre-centerscale_on_controls), unlike the previous
-# singlecell_paths inputs which were per-batch z-scored.
-print("Loading filtered parquets...")
+# Load and concatenate the filtered objects (one per cell_class), each read as its wells' filtered tables
+# concatenated. These are RAW features (pre-centerscale_on_controls).
+print("Loading filtered objects...")
 dfs = []
 for path in snakemake.input.filtered_paths:
-    df = pd.read_parquet(path)
+    df = to_cell_data(mt.io.read(path))
     dfs.append(df)
     print(f"  {path}: {df.shape}")
 

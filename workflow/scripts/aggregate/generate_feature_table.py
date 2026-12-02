@@ -1,13 +1,13 @@
 import gc
 import math
 
+import mantispy as mt
 import polars as pl
-import pyarrow as pa
-import pyarrow.parquet as pq
 import pandas as pd
 import numpy as np
 
 from lib.aggregate.align import prepare_alignment_data, centerscale_on_controls
+from lib.aggregate.anndata_io import from_tables, to_cell_data
 from lib.aggregate.cell_data_utils import (
     load_metadata_cols,
     split_cell_data,
@@ -15,8 +15,7 @@ from lib.aggregate.cell_data_utils import (
     GROUP_KEY_SEP,
 )
 from lib.aggregate.bootstrap import create_pseudogene_groups
-from lib.aggregate.filter import harmonize_pool_schema
-from lib.shared.parquet_io import pool_dataset
+from lib.aggregate.filter import harmonize_cell_data
 
 # Validate required params
 for _param_name in ["perturbation_name_col", "control_key", "metadata_cols_fp"]:
@@ -41,24 +40,22 @@ if pert_id_col == pert_col:
         "construct column (e.g. cell_barcode_0 or sgRNA_0)."
     )
 
-# Load cell data using PyArrow dataset (lazy - no data loaded yet)
-print("Loading cell data as PyArrow dataset...")
-# Filter out empty parquet files to avoid schema conflicts
-non_empty_paths = [
-    p for p in snakemake.input.filtered_paths if pq.read_metadata(p).num_rows > 0
-]
+# Load the filtered cells
+print("Loading filtered cells...")
+filtered = mt.io.read(snakemake.input[0])
 
-if len(non_empty_paths) == 0:
+if filtered.n_obs == 0:
     print("WARNING: No cells in input, writing empty outputs")
-    pd.DataFrame().to_parquet(snakemake.output[0], index=False)
+    mt.io.write(filtered, snakemake.output[0])
     pd.DataFrame().to_csv(snakemake.output[1], sep="\t", index=False)
     pd.DataFrame().to_csv(snakemake.output[2], sep="\t", index=False)
     exit(0)
 
-cell_dataset = pool_dataset(non_empty_paths)
+cell_data = to_cell_data(filtered)
+filtered.X = None
 
 # Determine columns
-cell_data_cols = cell_dataset.schema.names
+cell_data_cols = cell_data.columns
 use_classifier = snakemake.params.use_classifier
 metadata_cols = load_metadata_cols(snakemake.params.metadata_cols_fp, use_classifier)
 missing_group_cols = [col for col in group_cols if col not in cell_data_cols]
@@ -69,9 +66,10 @@ if missing_group_cols:
 metadata_cols += [col for col in group_cols if col not in metadata_cols]
 
 # Harmonize the pool's column set once (drop partial cols, apply pool-level drop_cols_threshold).
-existing_metadata_cols, feature_cols, _pool_report = harmonize_pool_schema(
-    non_empty_paths,
+existing_metadata_cols, feature_cols, _pool_report = harmonize_cell_data(
+    cell_data,
     metadata_cols,
+    filtered.uns["brieflow"].get("dropped_by_well", {}),
     drop_cols_threshold=snakemake.params.get("drop_cols_threshold"),
 )
 
@@ -80,8 +78,8 @@ print(
 )
 
 # Count total rows
-total_rows = cell_dataset.count_rows()
-print(f"Total rows across all parquet files: {total_rows}")
+total_rows = len(cell_data)
+print(f"Total rows across all wells: {total_rows}")
 
 # Create random indices for batched processing (like align.py)
 np.random.seed(0)
@@ -94,23 +92,20 @@ subset_indices = [
 print(f"Processing data in {num_batches} batch(es), ~{chunk_size} rows per batch")
 
 # Initialize outputs
-aligned_output = snakemake.output[0]
-writer = None
+scan_cols = cell_data.columns.get_indexer(existing_metadata_cols + feature_cols)
+batch_rows, batch_metadata, batch_features = [], [], []
 
-# Construct medians come from the aligned parquet after the loop, not accumulators
+# Construct medians come from the center-scaled cells after the loop, not accumulators
 # Process each batch
 for batch_idx, indices in enumerate(subset_indices):
     print(
         f"\n=== Processing batch {batch_idx + 1}/{num_batches} with {len(indices)} cells ==="
     )
 
-    # Load only this batch using .scanner().take() (like align.py)
-    indices_sorted = np.sort(indices)  # Sort for efficient reading
-    batch_df = (
-        cell_dataset.scanner(columns=existing_metadata_cols + feature_cols)
-        .take(pa.array(indices_sorted))
-        .to_pandas(use_threads=True)
-    )
+    # Take only this batch's rows, in the filtered object's order
+    indices_sorted = np.sort(indices)
+    batch_df = cell_data.iloc[indices_sorted, scan_cols]
+    batch_df.index = pd.RangeIndex(len(batch_df))
     print(f"Loaded batch shape: {batch_df.shape}")
 
     # Split metadata and features
@@ -153,33 +148,26 @@ for batch_idx, indices in enumerate(subset_indices):
                 metadata[pert_id_col].astype(str) + GROUP_KEY_SEP + group_labels
             )
 
-    # OUTPUT 1: Write center-scaled single-cell data incrementally
-    print(f"Writing batch {batch_idx + 1} to parquet...")
-    aligned_batch = pd.concat(
-        [metadata.reset_index(drop=True), pd.DataFrame(features, columns=feature_cols)],
-        axis=1,
-    )
-
-    # Write using PyArrow for incremental output (like align.py)
-    aligned_table = pa.Table.from_pandas(aligned_batch, preserve_index=False)
-    if writer is None:
-        writer = pq.ParquetWriter(aligned_output, aligned_table.schema)
-    # an integer column with nulls in one batch arrives as float; match the first batch
-    writer.write_table(aligned_table.cast(writer.schema, safe=False))
-
-    del aligned_table, aligned_batch
-    gc.collect()
-
-    # Clean up batch data
+    # OUTPUT 1: Keep the center-scaled single-cell data of this batch
+    batch_rows.append(indices_sorted)
+    batch_metadata.append(metadata.reset_index(drop=True))
+    batch_features.append(pd.DataFrame(features, columns=feature_cols))
     del metadata, features
     gc.collect()
 
-# Close the parquet writer
-if writer is not None:
-    writer.close()
-print(f"\nSaved aligned cell data to: {aligned_output}")
+del cell_data
+gc.collect()
 
-# TABLE 1: Construct-level table (one row per sgRNA), from the aligned parquet
+# Save the center-scaled single-cell object
+metadata = pd.concat(batch_metadata, ignore_index=True)
+features = pd.concat(batch_features, ignore_index=True)
+del batch_metadata, batch_features
+features_cells = from_tables(filtered, np.concatenate(batch_rows), metadata, features)
+mt.io.write(features_cells, snakemake.output[0])
+del features_cells
+print(f"\nSaved center-scaled cell data to: {snakemake.output[0]}")
+
+# TABLE 1: Construct-level table (one row per sgRNA), from the center-scaled cells
 print("\n=== Creating construct-level table ===")
 
 # Carry control_name_col through the aggregation when it is a separate column
@@ -193,10 +181,11 @@ agg_exprs = [pl.first(pert_col).alias(pert_col), pl.len().alias("cell_count")]
 if _carry_control:
     agg_exprs.append(pl.first(control_name_col).alias(control_name_col))
 agg_exprs += [pl.first(c).alias(c) for c in _carry_groups]
-# pl.median skips nulls and the parquet stores NaN as null, as np.nanmedian did
+# pl.median skips nulls and from_pandas reads NaN as null, as np.nanmedian did
 agg_exprs += [pl.median(c).alias(c) for c in feature_cols]
 
-lf = pl.scan_parquet(aligned_output)
+lf = pl.from_pandas(pd.concat([metadata, features], axis=1, copy=False)).lazy()
+del metadata, features
 construct_agg = (
     lf.group_by(pert_id_col, maintain_order=True).agg(agg_exprs).collect().to_pandas()
 )

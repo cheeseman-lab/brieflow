@@ -4,7 +4,6 @@ import matplotlib.pyplot as plt
 import mantispy as mt
 import numpy as np
 import pandas as pd
-import pyarrow.dataset as ds
 
 plt.rcParams.update(
     {
@@ -13,7 +12,7 @@ plt.rcParams.update(
     }
 )
 
-from lib.aggregate.anndata_io import to_tables
+from lib.aggregate.anndata_io import to_cell_data
 from lib.aggregate.eval_aggregate import (
     nas_summary,
     plot_feature_distributions,
@@ -45,7 +44,7 @@ n_sample = min(SUBSET_SIZE, total_rows)
 random_indices = np.random.choice(total_rows, size=n_sample, replace=False)
 random_indices.sort()
 # Load subset
-merge_data = pd.concat(to_tables(combo_cells[random_indices].to_memory()), axis=1)
+merge_data = to_cell_data(combo_cells[random_indices].to_memory())
 
 # Evaluate missing values
 nas_df, nas_fig = nas_summary(merge_data, vis_subsample=50000)
@@ -54,16 +53,17 @@ save_figure(
     nas_fig, snakemake.output[1], transparent=snakemake.params.transparent_figures
 )
 
-# Get aligned dataset
-aligned_data = ds.dataset(snakemake.input[0], format="parquet")
+# Get aligned cells
+aligned = mt.io.read(snakemake.input[0])
 # Choose random row indices
-total_rows = aligned_data.count_rows()
+total_rows = aligned.n_obs
 n_sample = min(SUBSET_SIZE, total_rows)
 random_indices = np.random.choice(total_rows, size=n_sample, replace=False)
 random_indices.sort()
 # Load subset
-aligned_data = aligned_data.scanner().take(random_indices)
-aligned_data = aligned_data.to_pandas(use_threads=True, memory_pool=None)
+aligned_data = (
+    to_cell_data(aligned[random_indices], rep="X_tvn") if total_rows else pd.DataFrame()
+)
 
 # determine original and aligned columns
 random.seed(42)

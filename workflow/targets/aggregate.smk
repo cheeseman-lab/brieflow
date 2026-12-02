@@ -41,30 +41,28 @@ AGGREGATE_OUTPUTS = {
     ],
     "filter": [
         AGGREGATE_FP
-        / "parquets"
+        / "anndata"
         / get_filename(
             {
-                "plate": "{plate}",
-                "well": "{well}",
                 "cell_class": "{cell_class}",
                 "channel_combo": "{channel_combo}",
                 **AGGREGATE_COMPARTMENT_METADATA,
             },
             "filtered",
-            "parquet",
+            "h5ad",
         ),
     ],
     "generate_feature_table": [
         AGGREGATE_FP
-        / "parquets"
+        / "anndata"
         / get_filename(
             {
                 "cell_class": "{cell_class}",
                 "channel_combo": "{channel_combo}",
                 **AGGREGATE_COMPARTMENT_METADATA,
             },
-            "features_singlecell",
-            "parquet",
+            "features",
+            "h5ad",
         ),
         AGGREGATE_FP
         / "tsvs"
@@ -91,7 +89,7 @@ AGGREGATE_OUTPUTS = {
     ],
     "align": [
         AGGREGATE_FP
-        / "parquets"
+        / "anndata"
         / get_filename(
             {
                 "cell_class": "{cell_class}",
@@ -99,7 +97,7 @@ AGGREGATE_OUTPUTS = {
                 **AGGREGATE_COMPARTMENT_METADATA,
             },
             "aligned",
-            "parquet",
+            "h5ad",
         ),
     ],
     "aggregate": [

@@ -1,6 +1,7 @@
-import pyarrow.dataset as ds
+import mantispy as mt
 import pandas as pd
 
+from lib.aggregate.anndata_io import to_cell_data
 from lib.aggregate.cell_data_utils import load_metadata_cols, split_cell_data
 from lib.aggregate.aggregate import aggregate
 
@@ -9,17 +10,18 @@ for _param_name in ["metadata_cols_fp", "perturbation_name_col"]:
     if getattr(snakemake.params, _param_name, None) is None:
         raise ValueError(f"Required config parameter '{_param_name}' is not set")
 
-# Load cell data using PyArrow dataset
+# Load the aligned cells, the TVN embedding as features
 print("Loading cell data")
-cell_data = ds.dataset(snakemake.input[0], format="parquet")
+aligned = mt.io.read(snakemake.input[0])
 
 # Handle empty input gracefully
-if cell_data.count_rows() == 0:
+if aligned.n_obs == 0:
     print("WARNING: No cells in input, writing empty output")
     pd.DataFrame().to_csv(snakemake.output[0], sep="\t", index=False)
     exit(0)
 
-cell_data = cell_data.to_table(use_threads=True, memory_pool=None).to_pandas()
+cell_data = to_cell_data(aligned, rep="X_tvn")
+del aligned
 print(f"Shape of input data: {cell_data.shape}")
 
 # Split aligned data into features and metadata

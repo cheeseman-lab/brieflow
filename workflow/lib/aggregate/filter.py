@@ -1,21 +1,198 @@
 """This module provides functions for filtering cell data during aggregation.
 
 Available filters:
+- filter_by_well: Apply the four filters below to each well's cells on their own, then stack the wells
 - query_filter: Apply pandas query strings to filter cells
 - perturbation_filter: Remove cells without perturbation assignments
 - missing_values_filter: Handle missing values through dropping or imputation
 - intensity_filter: Remove outliers based on channel intensities using LocalOutlierFactor
 - harmonize_pool_schema: Compute a consistent feature-column set for a pool of per-well parquets
+- harmonize_cell_data: The same column set for a filtered object read as one table
 """
 
 import pandas as pd
 import numpy as np
+import pyarrow as pa
 import pyarrow.parquet as pq
 from sklearn.impute import KNNImputer
 from sklearn.neighbors import LocalOutlierFactor
 
 from lib.aggregate.cell_data_utils import is_reserved_metadata_col
 from lib.shared.parquet_io import pool_dataset
+
+
+def filter_by_well(
+    metadata: pd.DataFrame,
+    features: pd.DataFrame,
+    batch_cols: list[str],
+    **filter_kwargs,
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, list[str]]]:
+    """Filter each well's cells on their own, as brieflow 1.5.2 filtered each well's file, then stack the wells.
+
+    Args:
+        metadata (pd.DataFrame): Cell metadata, row-aligned with features.
+        features (pd.DataFrame): Cell features.
+        batch_cols (list[str]): Columns whose values name one well.
+        **filter_kwargs: filter_queries, perturbation_name_col, drop_cols_threshold,
+            drop_rows_threshold, impute, channel_names and contamination, as filter_well takes them.
+
+    Returns:
+        tuple: (metadata, features, dropped_by_well). The wells are stacked in input order as
+            pd.concat stacks per-well tables: features hold every column some well kept, missing in
+            the rows of a well that dropped it. Metadata has the dtypes a parquet round trip of
+            each well's table gives, as 1.5.2's readers saw them. dropped_by_well maps each well
+            with cells left ("_"-joined batch_cols values) to the stacked features it dropped,
+            when it dropped any.
+    """
+    well_names, well_metadata, well_features = [], [], []
+    wells = metadata.groupby(batch_cols, sort=False).indices
+    for well, positions in sorted(wells.items(), key=lambda item: item[1][0]):
+        well_name = "_".join(map(str, well if isinstance(well, tuple) else (well,)))
+        print(f"Filtering well {well_name}")
+        metadata_well, features_well = filter_well(
+            metadata.iloc[positions].reset_index(drop=True),
+            features.iloc[positions].reset_index(drop=True),
+            **filter_kwargs,
+        )
+        # parquet stores an object column of booleans without missing values as bool
+        metadata_well = pa.Table.from_pandas(
+            metadata_well, preserve_index=False
+        ).to_pandas()
+        well_names.append(well_name)
+        well_metadata.append(metadata_well)
+        well_features.append(features_well)
+
+    if not well_metadata:
+        return metadata, features, {}
+    features = pd.concat(well_features, ignore_index=True)
+    dropped_by_well = {}
+    for well_name, metadata_well, features_well in zip(
+        well_names, well_metadata, well_features
+    ):
+        dropped = [col for col in features.columns if col not in features_well.columns]
+        if dropped and len(metadata_well) > 0:
+            dropped_by_well[well_name] = dropped
+    return pd.concat(well_metadata, ignore_index=True), features, dropped_by_well
+
+
+def filter_well(
+    metadata,
+    features,
+    filter_queries,
+    perturbation_name_col,
+    drop_cols_threshold,
+    drop_rows_threshold,
+    impute,
+    channel_names,
+    contamination,
+):
+    """Apply query_filter, perturbation_filter, missing_values_filter and intensity_filter to one well.
+
+    Stops at the first filter that leaves no cells and returns the empty tables as they are then,
+    as brieflow 1.5.2 wrote an empty well's file.
+
+    Args:
+        metadata: The well's metadata DataFrame.
+        features: The well's features DataFrame.
+        filter_queries: Query strings for query_filter.
+        perturbation_name_col: Column for perturbation_filter.
+        drop_cols_threshold: Passed to missing_values_filter.
+        drop_rows_threshold: Passed to missing_values_filter.
+        impute: Passed to missing_values_filter.
+        channel_names: Channels for intensity_filter.
+        contamination: Passed to intensity_filter.
+
+    Returns:
+        tuple: (filtered_metadata, filtered_features)
+    """
+    metadata, features = query_filter(metadata, features, filter_queries)
+    if len(metadata) == 0:
+        print("WARNING: No cells after query_filter")
+        return metadata, features
+
+    metadata, features = perturbation_filter(metadata, features, perturbation_name_col)
+    if len(metadata) == 0:
+        print("WARNING: No cells after perturbation_filter")
+        return metadata, features
+
+    metadata, features = missing_values_filter(
+        metadata,
+        features,
+        drop_cols_threshold=drop_cols_threshold,
+        drop_rows_threshold=drop_rows_threshold,
+        impute=impute,
+    )
+    if len(metadata) == 0:
+        print("WARNING: No cells after missing_values_filter")
+        return metadata, features
+
+    return intensity_filter(metadata, features, channel_names, contamination)
+
+
+def harmonize_cell_data(
+    cell_data: pd.DataFrame,
+    metadata_cols: list[str],
+    dropped_by_well: dict,
+    drop_cols_threshold: float | None = None,
+) -> tuple[list[str], list[str], dict]:
+    """harmonize_pool_schema for a filtered object read as one table.
+
+    The pool is every well with cells; a well's table holds every column except the features
+    it dropped, so the columns every well has are those no well dropped.
+
+    Args:
+        cell_data (pd.DataFrame): The filtered cells as one table (to_cell_data).
+        metadata_cols (list[str]): canonical metadata column names.
+        dropped_by_well (dict): Features each well with cells dropped, as filter_by_well returns.
+        drop_cols_threshold (float | None): pool-level NaN proportion threshold
+            above which a feature column is dropped. None disables this step.
+
+    Returns:
+        tuple: kept_metadata_cols, kept_feature_cols and a report with the keys
+            "schema_mismatch" and "threshold_dropped", as harmonize_pool_schema returns them.
+    """
+    schema_mismatch = {
+        well: sorted(dropped)
+        for well, dropped in dropped_by_well.items()
+        if len(dropped)
+    }
+    partial_cols = set().union(*schema_mismatch.values())
+    if partial_cols:
+        print(
+            f"[pool] dropping {len(partial_cols)} column(s) present in some but not all "
+            f"of the wells (per-well missingness):"
+        )
+        for well, missing in schema_mismatch.items():
+            print(f"  {well}: missing {len(missing)} col(s): {', '.join(missing[:5])}")
+
+    kept_metadata_cols, kept_feature_cols = _pool_columns(
+        [col for col in cell_data.columns if col not in partial_cols], metadata_cols
+    )
+
+    threshold_dropped = []
+    if drop_cols_threshold is not None and kept_feature_cols and len(cell_data) > 0:
+        nulls = cell_data[kept_feature_cols].isna().sum()
+        threshold_dropped = [
+            col
+            for col in kept_feature_cols
+            if nulls[col] / len(cell_data) >= drop_cols_threshold
+        ]
+        if threshold_dropped:
+            print(
+                f"[pool] dropping {len(threshold_dropped)} column(s) with pool-level "
+                f"NaN proportion >= {drop_cols_threshold * 100:.1f}%: "
+                f"{', '.join(threshold_dropped[:10])}"
+                f"{', ...' if len(threshold_dropped) > 10 else ''}"
+            )
+            kept_feature_cols = [
+                c for c in kept_feature_cols if c not in threshold_dropped
+            ]
+
+    return (
+        kept_metadata_cols,
+        kept_feature_cols,
+        {"schema_mismatch": schema_mismatch, "threshold_dropped": threshold_dropped},
+    )
 
 
 def harmonize_pool_schema(
@@ -83,16 +260,8 @@ def harmonize_pool_schema(
             )
             print(f"  {p.split('/')[-1]}: missing {len(missing)} col(s): {preview}")
 
-    # Preserve caller order for metadata cols; sort feature cols for determinism.
-    kept_metadata_cols = [c for c in metadata_cols if c in intersection_cols]
-    reserved_metadata_cols = sorted(
-        c
-        for c in intersection_cols
-        if c not in set(metadata_cols) and is_reserved_metadata_col(c)
-    )
-    kept_metadata_cols = kept_metadata_cols + reserved_metadata_cols
-    kept_feature_cols = sorted(
-        c for c in intersection_cols if c not in set(kept_metadata_cols)
+    kept_metadata_cols, kept_feature_cols = _pool_columns(
+        intersection_cols, metadata_cols
     )
 
     threshold_dropped = []
@@ -347,3 +516,21 @@ def intensity_filter(
     return metadata[mask == 1].reset_index(drop=True), features[mask == 1].reset_index(
         drop=True
     )
+
+
+def _pool_columns(columns, metadata_cols):
+    """Split a pool's columns as harmonize_pool_schema does.
+
+    Metadata keeps the caller's order, followed by reserved metadata columns sorted; the
+    features are sorted, for determinism.
+    """
+    columns = set(columns)
+    kept_metadata_cols = [c for c in metadata_cols if c in columns]
+    reserved_metadata_cols = sorted(
+        c
+        for c in columns
+        if c not in set(metadata_cols) and is_reserved_metadata_col(c)
+    )
+    kept_metadata_cols = kept_metadata_cols + reserved_metadata_cols
+    kept_feature_cols = sorted(c for c in columns if c not in set(kept_metadata_cols))
+    return kept_metadata_cols, kept_feature_cols

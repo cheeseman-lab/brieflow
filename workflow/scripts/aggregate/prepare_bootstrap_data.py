@@ -2,10 +2,12 @@
 
 from pathlib import Path
 import multiprocessing
+import mantispy as mt
 import numpy as np
 import pandas as pd
 from concurrent.futures import ThreadPoolExecutor
 
+from lib.aggregate.anndata_io import to_cell_data
 from lib.aggregate.cell_data_utils import (
     load_metadata_cols,
     split_cell_data,
@@ -16,7 +18,6 @@ from lib.aggregate.bootstrap import (
     within_perturbation_construct_mask,
     write_construct_data,
 )
-from lib.shared.parquet_io import read_parquet
 
 # Validate required params
 for _param_name in ["perturbation_name_col", "control_key", "metadata_cols_fp"]:
@@ -36,7 +37,7 @@ bootstrap_extra_features = snakemake.params.get("bootstrap_extra_features", None
 group_cols = list(snakemake.params.get("group_cols", None) or [])
 
 print("Loading single-cell features data...")
-all_features_cells = read_parquet(snakemake.input.features_singlecell)
+all_features_cells = to_cell_data(mt.io.read(snakemake.input.features_singlecell))
 print(f"Features data shape: {all_features_cells.shape}")
 
 # Handle empty input gracefully

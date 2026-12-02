@@ -3,9 +3,11 @@ import multiprocessing
 
 from concurrent.futures import ThreadPoolExecutor
 
+import mantispy as mt
+
+from lib.aggregate.anndata_io import to_metadata
 from lib.aggregate.montage_utils import add_filenames
 from lib.shared.file_utils import get_filename
-from lib.shared.parquet_io import pool_dataset
 
 
 # Validate required params
@@ -17,8 +19,8 @@ output_dir = Path(snakemake.output[0])
 output_dir.mkdir(parents=True, exist_ok=True)
 
 # Handle empty input gracefully
-cell_check = pool_dataset(snakemake.input)
-if cell_check.count_rows() == 0:
+filtered = mt.io.read(snakemake.input[0], backed="r")
+if filtered.n_obs == 0:
     print("WARNING: No cells in input, skipping montage data preparation")
     exit(0)
 
@@ -33,9 +35,8 @@ montage_columns = [
     "j_0",
 ]
 
-cell_data = pool_dataset(snakemake.input)
-cell_data = cell_data.to_table(columns=montage_columns, use_threads=True)
-cell_data = cell_data.to_pandas()
+# Only the metadata is read; X stays on disk
+cell_data = to_metadata(filtered)[montage_columns]
 
 # Prepare for montage
 img_fmt = snakemake.params.get("img_fmt", "tiff")

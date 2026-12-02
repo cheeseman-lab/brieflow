@@ -109,6 +109,9 @@ rule filter:
             .get(wildcards.cell_class, [])
         ),
         perturbation_name_col=config.get("aggregate", {}).get("perturbation_name_col"),
+        perturbation_id_col=config.get("aggregate", {}).get("perturbation_id_col"),
+        control_key=config.get("aggregate", {}).get("control_key"),
+        batch_cols=config.get("aggregate", {}).get("batch_cols", ["plate", "well"]),
         drop_cols_threshold=config.get("aggregate", {}).get("drop_cols_threshold", 0.1),
         drop_rows_threshold=config.get("aggregate", {}).get("drop_rows_threshold", 0.01),
         impute=config.get("aggregate", {}).get("impute", True),
@@ -120,18 +123,7 @@ rule filter:
 
 rule generate_feature_table:
     input:
-        filtered_paths=lambda wildcards: output_to_input(
-            AGGREGATE_OUTPUTS_MAPPED["filter"],
-            wildcards={
-                "cell_class": wildcards.cell_class,
-                "channel_combo": wildcards.channel_combo,
-                "compartment_combo": get_compartment_combo(
-                    wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
-                ),
-            },
-            expansion_values=["plate", "well"],
-            metadata_combos=aggregate_wildcard_combos,
-        ),
+        AGGREGATE_OUTPUTS_MAPPED["filter"],
     priority: 100
     output:
         AGGREGATE_OUTPUTS_MAPPED["generate_feature_table"],
@@ -154,18 +146,7 @@ rule generate_feature_table:
 
 rule align:
     input:
-        filtered_paths=lambda wildcards: output_to_input(
-            AGGREGATE_OUTPUTS_MAPPED["filter"],
-            wildcards={
-                "cell_class": wildcards.cell_class,
-                "channel_combo": wildcards.channel_combo,
-                "compartment_combo": get_compartment_combo(
-                    wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
-                ),
-            },
-            expansion_values=["plate", "well"],
-            metadata_combos=aggregate_wildcard_combos,
-        ),
+        AGGREGATE_OUTPUTS_MAPPED["filter"],
     priority: 100
     output:
         AGGREGATE_OUTPUTS_MAPPED["align"],
@@ -240,7 +221,6 @@ checkpoint prepare_montage_data:
                 "channel_combo": aggregate_wildcard_combos["channel_combo"].iloc[0],
                 "compartment_combo": aggregate_wildcard_combos["compartment_combo"].iloc[0],
             },
-            expansion_values=["plate", "well"],
             metadata_combos=aggregate_wildcard_combos,
         )
     priority: 50
@@ -464,7 +444,7 @@ rule combine_bootstrap:
 
 rule format_singlecell_anndata:
     input:
-        # Read raw filtered parquets (pre-normalization) so X holds raw features.
+        # Read raw filtered objects (pre-normalization) so X holds raw features.
         # Stage-position + global pixel columns are already attached upstream in final_merge.
         filtered_paths=lambda wildcards: output_to_input(
             AGGREGATE_OUTPUTS_MAPPED["filter"],
@@ -474,7 +454,7 @@ rule format_singlecell_anndata:
                     wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
                 ),
             },
-            expansion_values=["plate", "well", "cell_class"],
+            expansion_values=["cell_class"],
             metadata_combos=aggregate_wildcard_combos,
         ),
     output:

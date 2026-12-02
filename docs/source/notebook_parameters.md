@@ -245,10 +245,10 @@ SPLIT_COL (parameter)
   `aggregate.split_col` · default `"class"`. Column whose values become separate datasets ({term}`cell classes <Cell class>`), each with its own embedding. `"class"` uses the classifier; an annotation column (for example `"treatment"`) splits by its values.
 
 GROUP_COLS
-  `aggregate.group_cols` · default `[]`. Annotation columns to aggregate within, so a profile is perturbation × group in one shared embedding, for example `["treatment"]`.
+  `aggregate.group_cols` · default `[]`. Annotation columns to aggregate within, so a profile is perturbation × group in one shared embedding. Not supported yet: a non-empty value stops aggregate with an error.
 
 BOOTSTRAP_CONTROL_SCOPE, BOOTSTRAP_REFERENCE_GROUP
-  `aggregate.bootstrap_control_scope`, `aggregate.bootstrap_reference_group` · defaults `"pooled"`, `None`. The {term}`control scope <Control scope>` of the bootstrap null, and the group (usually the vehicle) that `reference_group` and `within_perturbation` pin it to. Change from `pooled` when `GROUP_COLS` groups have different baselines or are treatments.
+  `aggregate.bootstrap_control_scope`, `aggregate.bootstrap_reference_group` · defaults `"pooled"`, `None`. The {term}`control scope <Control scope>` of the bootstrap null, and the group (usually the vehicle) that `reference_group` and `within_perturbation` pin it to. Only the defaults are supported yet; any other value stops the bootstrap with an error.
 
 CHANNEL_COMBOS
   Written to the aggregate combo table (`aggregate.aggregate_combo_fp`) · default `None`. The {term}`channel combos <Channel combo>` to aggregate, as lists of channel names.
@@ -269,10 +269,10 @@ PERTURBATION_ID_COL
   `aggregate.perturbation_id_col` · default `"cell_barcode_0"`. Column identifying each {term}`construct <Construct>`. Should essentially always be set; `None` collapses constructs to genes and makes bootstrap p-values under-dispersed.
 
 CONTROL_KEY
-  `aggregate.control_key` · default `None`. The {term}`control key <Control key>`, for example `"nontargeting"`. `CONTROL_NAME_COL` (`aggregate.control_name_col`) matches it against another column.
+  `aggregate.control_key` · default `None`. The {term}`control key <Control key>`, for example `"nontargeting"`. `CONTROL_NAME_COL` (`aggregate.control_name_col`), which would match it against another column, is not supported yet: a column other than `PERTURBATION_NAME_COL` stops aggregate with an error.
 
 BATCH_COLS
-  `aggregate.batch_cols` · default `["plate", "well"]`. Metadata columns that define a batch for alignment and TVN.
+  `aggregate.batch_cols` · default `["plate", "well"]`. Metadata columns that define a batch for alignment and TVN. Only the default is supported yet; any other value stops aggregate with an error.
 
 TVN_BATCH_CORRECTION
   `aggregate.tvn_batch_correction` · default `True`. Fit {term}`TVN` per batch on that batch's controls. Set `False` when batches hold few control cells (it needs roughly ten per principal component per batch) or when only some batches contain controls.
@@ -284,7 +284,7 @@ AGG_METHOD
   `aggregate.agg_method` · default `"median"`. `"median"` or `"mean"`.
 
 NUM_SIMS
-  `aggregate.num_sims` · default `None`. Number of {term}`bootstrap <Bootstrap scoring>` simulations, for example `100000`. The bootstrap runs only for the cell classes and channel combos listed in `BOOTSTRAP_CELL_CLASS` and `BOOTSTRAP_CHANNEL_COMBO`.
+  `aggregate.num_sims` · default `None`. Accepted but has no effect on the {term}`bootstrap <Bootstrap scoring>`. The bootstrap runs only for the cell classes and channel combos listed in `BOOTSTRAP_CELL_CLASS` and `BOOTSTRAP_CHANNEL_COMBO`.
 ```
 
 ## Cluster (`6_cluster.py`)

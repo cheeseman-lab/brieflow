@@ -172,7 +172,8 @@ def harmonize_cell_data(
 
     threshold_dropped = []
     if drop_cols_threshold is not None and kept_feature_cols and len(cell_data) > 0:
-        nulls = cell_data[kept_feature_cols].isna().sum()
+        # over the whole table, since selecting the feature columns would copy them
+        nulls = cell_data.isna().sum()
         threshold_dropped = [
             col
             for col in kept_feature_cols

@@ -1,3 +1,5 @@
+import warnings
+
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
@@ -21,6 +23,11 @@ from lib.cluster.scrape_benchmarks import (
     filter_complexes,
 )
 from lib.shared.eval import save_figure
+
+# mantispy's Leiden passes scanpy the key_added argument scanpy 1.13 deprecates
+warnings.filterwarnings(
+    "ignore", message="The argument key_added is deprecated", category=FutureWarning
+)
 
 # Validate required params
 for _param_name in ["perturbation_name_col", "control_key"]:

@@ -6,13 +6,12 @@ Leiden community detection for clustering. It also includes visualization utilit
 for the resulting low-dimensional embeddings.
 """
 
+import anndata as ad
+import mantispy as mt
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
-from igraph import Graph
-import leidenalg
-import phate
 
 from lib.aggregate.cell_data_utils import CONTROL_SCOPES, GROUP_KEY_SEP, control_mask
 
@@ -26,136 +25,77 @@ def phate_leiden_pipeline(
 ):
     """Run complete PHATE dimensionality reduction and Leiden clustering pipeline.
 
+    mt.tl.phate embeds the feature columns with brieflow's PHATE settings (knn 10, decay 40,
+    automatic t, seed 42), and mt.tl.cluster runs Leiden on the affinity graph it stores.
+
     Args:
         aggregated_data (pd.DataFrame): Input data with metadata and feature columns.
         resolution (float): Resolution parameter for Leiden clustering.
-        phate_distance_metric (str): Distance metric for PHATE algorithm (e.g., 'euclidean', 'cosine').
+        phate_distance_metric (str): Distance metric for PHATE algorithm ('euclidean' or 'cosine').
         first_feature_name (str, optional): Name of first feature column. Defaults to "PC_0".
         return_potential (bool, optional): Whether to return the reshaped potential array. Defaults to False.
 
     Returns:
         pd.DataFrame or tuple: DataFrame with original metadata, PHATE coordinates and cluster assignments.
                               If return_potential=True, also returns the reshaped potential array.
+
+    Raises:
+        ValueError: If phate_distance_metric is not "euclidean" or "cosine".
     """
+    if phate_distance_metric not in ("euclidean", "cosine"):
+        raise ValueError(
+            "phate_distance_metric is not supported on the mantispy branch yet"
+        )
+
     # Identify feature columns - first_feature_name and everything after it
     all_cols = aggregated_data.columns.tolist()
     feature_start_idx = all_cols.index(first_feature_name)
     feature_cols = all_cols[feature_start_idx:]
-    feature_selected_data = aggregated_data[feature_cols]
 
     # Get metadata columns (everything before first_feature_name)
     metadata_cols = all_cols[:feature_start_idx]
 
-    # Run PHATE
-    df_phate, p = run_phate(feature_selected_data, metric=phate_distance_metric)
-
-    # Create a DataFrame from the potential matrix
-    potential = p.diff_potential
-    potential_df = pd.DataFrame(
-        potential, columns=[f"potential_{i}" for i in range(potential.shape[1])]
+    adata = ad.AnnData(
+        X=aggregated_data[feature_cols].to_numpy(dtype=np.float64),
+        obs=pd.DataFrame(index=aggregated_data.index.astype(str)),
     )
+    mt.tl.phate(
+        adata,
+        knn=10,
+        decay=40,
+        t=None,
+        metric=phate_distance_metric,
+        use_rep=None,
+        seed=42,
+        store_potential=return_potential,
+    )
+    mt.tl.cluster(adata, method="leiden", neighbors_key="phate", resolution=resolution)
 
-    # Get weights from PHATE
-    weights = np.asarray(p.graph.diff_op.todense())
-
-    # Run Leiden clustering
-    clusters = run_leiden_clustering(weights, resolution=resolution)
-
-    # Add clusters to results
-    df_phate["cluster"] = clusters
+    df_phate = pd.DataFrame(
+        adata.obsm["X_phate"],
+        index=aggregated_data.index,
+        columns=["PHATE_0", "PHATE_1"],
+    )
+    df_phate["cluster"] = adata.obs["cluster"].astype(int).to_numpy()
 
     # Combine metadata with PHATE results
     result_df = pd.concat([aggregated_data[metadata_cols], df_phate], axis=1)
 
-    # Add the first column of df_phate to potential_df in the first position
-    gene_col = result_df.columns[0]
-    potential_df.insert(0, gene_col, result_df[gene_col])
-
     # sort by cluster
     result_df = result_df.sort_values(by=["cluster"])
 
-    if return_potential:
-        return result_df, potential_df
-    else:
+    if not return_potential:
         return result_df
 
-
-def run_phate(
-    feature_selected_data,
-    random_state=42,
-    knn=10,
-    metric="euclidean",
-    **kwargs,
-):
-    """Run PHATE dimensionality reduction.
-
-    Performs dimensionality reduction using the PHATE algorithm to generate
-    a low-dimensional representation of the input data.
-
-    Args:
-        feature_selected_data (pd.DataFrame): Input data matrix with features as columns.
-        random_state (int, optional): Random seed for reproducibility. Defaults to 42.
-        knn (int, optional): Number of nearest neighbors to use. Defaults to 10.
-        metric (str, optional): Distance metric for KNN calculations. Defaults to 'euclidean'.
-        **kwargs: Additional parameters to pass to the PHATE constructor.
-
-    Returns:
-        tuple:
-            pd.DataFrame: DataFrame with PHATE coordinates.
-            phate.PHATE: Fitted PHATE object with graph and other attributes.
-    """
-    # Initialize and run PHATE
-    p = phate.PHATE(
-        random_state=random_state,
-        n_jobs=-1,
-        knn=knn,
-        knn_dist=metric,
-        verbose=False,
+    # Create a DataFrame from the potential matrix, with the gene column first
+    potential = adata.obsm["X_phate_potential"]
+    potential_df = pd.DataFrame(
+        potential, columns=[f"potential_{i}" for i in range(potential.shape[1])]
     )
+    gene_col = result_df.columns[0]
+    potential_df.insert(0, gene_col, result_df[gene_col])
 
-    # Transform data
-    X_phate = p.fit_transform(feature_selected_data.values)
-
-    # Create output DataFrame
-    df_phate = pd.DataFrame(
-        X_phate, index=feature_selected_data.index, columns=["PHATE_0", "PHATE_1"]
-    )
-
-    return df_phate, p
-
-
-def run_leiden_clustering(weights, resolution=1.0, seed=42):
-    """Run Leiden community detection algorithm on a weighted adjacency matrix.
-
-    Performs clustering using the Leiden algorithm, which is an improved version
-    of the Louvain method for community detection in networks.
-
-    Args:
-        weights (np.ndarray): Weighted adjacency matrix representing the graph.
-        resolution (float, optional): Resolution parameter controlling cluster granularity.
-            Higher values yield more clusters. Defaults to 1.0.
-        seed (int, optional): Random seed for reproducibility. Defaults to 42.
-
-    Returns:
-        list: Cluster assignments for each node in the graph.
-    """
-    # Force symmetry by averaging with transpose
-    weights_symmetric = (weights + weights.T) / 2
-
-    # Create graph from symmetrized weights
-    g = Graph().Weighted_Adjacency(matrix=weights_symmetric.tolist(), mode="undirected")
-
-    # Run Leiden clustering
-    partition = leidenalg.find_partition(
-        g,
-        partition_type=leidenalg.RBConfigurationVertexPartition,
-        weights=g.es["weight"],
-        n_iterations=-1,
-        seed=seed,
-        resolution_parameter=resolution,
-    )
-
-    return partition.membership
+    return result_df, potential_df
 
 
 def plot_phate_leiden_clusters(

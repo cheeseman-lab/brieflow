@@ -62,13 +62,13 @@ def bootstrap_tables(
     A construct's null draws one control construct in proportion to its cells, resamples as
     many of its cells as the construct has and takes their median; a gene is tested on the
     median of its constructs' medians (method="median", median="midpoint"). mantispy
-    computes these nulls exactly, so there are no simulations. Control constructs form the
-    null and are not tested: they keep their rows, with empty p-values.
+    computes these nulls exactly, so there are no simulations. Each control construct is its
+    own gene, tested against the control constructs other than itself (test_reference); with
+    fewer than two control constructs they are not tested and keep empty p-values.
 
     Args:
-        adata (ad.AnnData): Cells written by generate_feature_table (Metadata_Gene,
-            Metadata_Label, Metadata_Control_Type and, when perturbation_id_col is set,
-            Metadata_sgRNA).
+        adata (ad.AnnData): Cells written by generate_feature_table (Metadata_Label,
+            Metadata_Control_Type and, when perturbation_id_col is set, Metadata_sgRNA).
         features (List[str]): Features to test, in output column order.
         exclusion_string (str, optional): Constructs whose Metadata_Label contains it are
             not tested and get no row; control cells stay in the null. Defaults to None.
@@ -92,37 +92,41 @@ def bootstrap_tables(
         reported = ~labels.str.contains(exclusion_string, na=False).to_numpy()
     rows = is_control | reported
     cells = adata[rows, features].copy()
+    # Metadata_Label names each control construct apart, so each is its own group
+    test_reference = cells.obs.loc[is_control[rows], replicate].nunique() >= 2
+    if not test_reference:
+        print(
+            "WARNING: fewer than two control constructs; control constructs are not tested"
+        )
     mt.tl.bootstrap_features(
         cells,
-        groupby="Metadata_Gene",
+        groupby="Metadata_Label",
         replicate=replicate,
         reference="negcon",
         control_scope=control_scope,
         method="median",
         median="midpoint",
+        test_reference=test_reference,
     )
 
     obs = pd.DataFrame(
         {
             "gene": cells.obs["Metadata_Label"].astype(str).to_numpy(),
             "construct": cells.obs[replicate].astype(str).to_numpy(),
-            "group": cells.obs["Metadata_Gene"].astype(str).to_numpy(),
-            "tested": ~is_control[rows],
+            "tested": ~is_control[rows] | test_reference,
         }
     )[reported[rows]]
     constructs = (
         obs.groupby(["gene", "construct"], sort=True)
         .agg(
-            group=("group", "first"),
             tested=("tested", "first"),
-            sample_size=("group", "size"),
+            sample_size=("tested", "size"),
         )
         .reset_index()
     )
     genes = (
         obs.groupby("gene", sort=True)
         .agg(
-            group=("group", "first"),
             tested=("tested", "first"),
             num_constructs=("construct", "nunique"),
             total_cells=("construct", "size"),
@@ -134,15 +138,17 @@ def bootstrap_tables(
     construct_results = _with_pvalues(
         constructs,
         ["gene", "construct", "sample_size"],
-        results["bootstrap_guides"].rename(columns={"replicate": "construct"}),
-        ["group", "construct"],
+        results["bootstrap_guides"].rename(
+            columns={"group": "gene", "replicate": "construct"}
+        ),
+        ["gene", "construct"],
         features,
     )
     gene_results = _with_pvalues(
         genes,
         ["gene", "num_constructs", "total_cells"],
-        results["bootstrap"],
-        ["group"],
+        results["bootstrap"].rename(columns={"group": "gene"}),
+        ["gene"],
         features,
     )
     return construct_results, gene_results

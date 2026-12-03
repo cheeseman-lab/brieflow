@@ -26,8 +26,10 @@ def phate_leiden_pipeline(
     """Run complete PHATE dimensionality reduction and Leiden clustering pipeline.
 
     mt.tl.phate embeds the feature columns with brieflow's PHATE settings (knn 10, decay 40,
-    automatic t, seed 42), and mt.tl.cluster runs Leiden on the affinity graph it stores. With
-    10 perturbations or fewer, knn drops to one less than their number, with a warning.
+    automatic t, seed 42), and mt.tl.cluster runs Leiden (seed 42) on the diffusion operator it
+    stores, symmetrised with its self loops, as 1.5.2 did; clusters are numbered from the
+    largest. With 10 perturbations or fewer, knn drops to one less than their number, with a
+    warning.
 
     Args:
         aggregated_data (pd.DataFrame): Input data with metadata and feature columns.
@@ -78,8 +80,16 @@ def phate_leiden_pipeline(
         use_rep=None,
         seed=42,
         store_potential=return_potential,
+        store_diffusion=True,
     )
-    mt.tl.cluster(adata, method="leiden", neighbors_key="phate", resolution=resolution)
+    mt.tl.cluster(
+        adata,
+        method="leiden",
+        neighbors_key="phate",
+        graph="diffusion",
+        resolution=resolution,
+        seed=42,
+    )
 
     df_phate = pd.DataFrame(
         adata.obsm["X_phate"],

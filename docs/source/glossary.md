@@ -148,7 +148,7 @@ PHATE
 
 Leiden clustering
 Leiden resolution
-  Graph-based community detection on the PHATE diffusion graph. The resolution sets granularity: higher values give more, smaller clusters. Cluster writes one output directory per resolution in `FINAL_LEIDEN_RESOLUTIONS`.
+  Graph-based community detection on the PHATE diffusion graph, clusters numbered from the largest. The resolution sets granularity: higher values give more, smaller clusters. Cluster writes one output directory per resolution in `FINAL_LEIDEN_RESOLUTIONS`. brieflow installs leidenalg 0.12, which partitions the same graph differently from 0.11, so labels can differ from 1.5.2's on the same input; matching them would need leidenalg 0.11.0 and is not a goal.
 
 Benchmarks
   Reference gene sets used to score clusterings: CORUM protein complexes, KEGG pathways (group benchmarks) and STRING interactions (pair benchmarks) for the organism set by `SPECIES_ID`. Each resolution is scored against the real benchmark and a shuffled one.

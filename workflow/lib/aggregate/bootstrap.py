@@ -16,6 +16,8 @@ import pandas as pd
 
 from lib.aggregate.cell_data_utils import get_feature_table_cols
 
+NEG_LOG10_CAP = -np.log10(np.finfo(np.float64).eps)
+
 
 def select_bootstrap_features(
     feature_cols: List[str],
@@ -258,8 +260,9 @@ def _with_pvalues(
 
     Returns:
         pd.DataFrame: `columns`, then "<feature>_pval", "_neg_log10_pval", "_fdr",
-            "_neg_log10_fdr" per feature; untested rows hold NaN, and a p- or q-value of 0
-            gives an infinite -log10.
+            "_neg_log10_fdr" per feature; untested rows hold NaN, and the -log10 columns
+            are capped at -log10 of float64's machine epsilon (15.65), which a p- or
+            q-value of 0 gets.
     """
     tested = rows["tested"].to_numpy()
     keys = pd.MultiIndex.from_frame(rows.loc[tested, key_cols])
@@ -275,7 +278,10 @@ def _with_pvalues(
         values[name] = np.full((len(rows), len(features)), np.nan)
         values[name][tested] = wide[name][features].to_numpy(dtype=np.float64)
     with np.errstate(divide="ignore"):
-        neg_log10 = {name: -np.log10(array) for name, array in values.items()}
+        neg_log10 = {
+            name: np.minimum(-np.log10(array), NEG_LOG10_CAP)
+            for name, array in values.items()
+        }
 
     out = {column: rows[column].to_numpy() for column in columns}
     for j, feature in enumerate(features):

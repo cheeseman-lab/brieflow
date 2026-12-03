@@ -48,6 +48,9 @@ def to_anndata(
             obs every metadata column plus Metadata_Plate, Metadata_Well, Metadata_Gene,
             Metadata_sgRNA, Metadata_Control_Type, Metadata_Control, Metadata_Batch and
             Metadata_Label, stamped at object resolution with feature_kind "measurement".
+
+    Raises:
+        ValueError: If two cells share plate, well, tile and cell_0.
     """
     order = plate_well_order(metadata) if sort_wells else np.arange(len(metadata))
     if not np.array_equal(order, np.arange(len(order))):
@@ -85,9 +88,15 @@ def to_anndata(
         {"brieflow_dtype": features.dtypes.astype(str).to_numpy()},
         index=features.columns,
     )
+    # merge's deduplication keeps one row per phenotype cell, so the names are unique
+    duplicated = obs.index[obs.index.duplicated()].unique()
+    if len(duplicated):
+        raise ValueError(
+            f"{len(duplicated)} cell names (plate_well_tile_cell_0) are duplicated, e.g. "
+            f"{', '.join(duplicated[:5])}; merge's deduplication should have left one "
+            "row per phenotype cell"
+        )
     adata = ad.AnnData(obs=obs, var=var)
-    # merge can match several SBS reads to one phenotype cell; those rows get suffixed names
-    adata.obs_names_make_unique()
     adata.uns["brieflow"] = _metadata_record(metadata)
     # stamp validates a full copy of the object, so X joins after it and is checked in place
     adata = mt.io.stamp(

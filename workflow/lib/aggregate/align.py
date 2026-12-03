@@ -1,10 +1,13 @@
 """Align the filtered cells: perturbation score, per-well scaling, PCA and TVN, through mantispy.
 
 Available functions:
+- feature_table_cells: The filtered cells' metadata with the feature table's scaled, imputed values
 - align_cells: Score, scale, reduce and align the filtered cells with mantispy and scanpy
 - perturbation_scores: Each cell's perturbation score and its gene's AUC
 - fit_pca: scanpy's PCA, keeping the components 1.5.2's variance_or_ncomp kept
 """
+
+import copy
 
 import anndata as ad
 import mantispy as mt
@@ -17,6 +20,34 @@ from lib.aggregate.cell_data_utils import prepare_alignment_data, split_cell_dat
 from lib.aggregate.filter import WELL_COLS, harmonize_cell_data
 
 SCORE_COLS = ["perturbation_score", "perturbation_auc"]
+
+
+def feature_table_cells(filtered: ad.AnnData, features: ad.AnnData) -> ad.AnnData:
+    """The filtered cells' metadata with the feature table's X: scale_cells' cells, computed once.
+
+    The feature table's object holds its own metadata (controls renamed), so obs and the
+    brieflow record come from the filtered object, which may be backed.
+
+    Args:
+        filtered (ad.AnnData): Cells written by filter.
+        features (ad.AnnData): The same cells written by generate_feature_table.
+
+    Returns:
+        ad.AnnData: filtered's obs and uns, features' X, var and mantispy records.
+
+    Raises:
+        ValueError: If the two objects hold different cells.
+    """
+    if not filtered.obs_names.equals(features.obs_names):
+        raise ValueError("The feature table holds other cells than filter wrote")
+    uns = copy.deepcopy(dict(filtered.uns))
+    uns["mantispy"] = copy.deepcopy(dict(features.uns["mantispy"]))
+    return ad.AnnData(
+        X=np.asarray(features.X),
+        obs=filtered.obs.copy(),
+        var=features.var.copy(),
+        uns=uns,
+    )
 
 
 def align_cells(
@@ -36,8 +67,9 @@ def align_cells(
     """Score, scale, reduce and align the filtered cells, in the order of brieflow 1.5.2's align.
 
     Args:
-        adata (ad.AnnData): The filtered cells scaled and imputed by scale_cells, with at
-            least one row; a feature is either NaN in every cell of a well or in none.
+        adata (ad.AnnData): The filtered cells scaled and imputed by scale_cells
+            (feature_table_cells), with at least one row; a feature is either NaN in every
+            cell of a well or in none.
         perturbation_name_col (str): Column naming the perturbed gene.
         perturbation_id_col (str | None): Column naming the construct; when set, controls are
             renamed "<name>_<id>" in the metadata.
@@ -54,8 +86,9 @@ def align_cells(
 
     Returns:
         ad.AnnData: Every cell of adata, in its order. X and obsm["X_tvn"] hold the TVN
-            components PC_0 ... PC_n and obsm["X_pca"] the PCA components. obs holds 1.5.2's aligned metadata (float32 floats, perturbation_score,
-            perturbation_auc, batch_values, controls renamed) and adata's other columns.
+            components PC_0 ... PC_n and obsm["X_pca"] the PCA components. obs holds 1.5.2's
+            aligned metadata (float32 floats, perturbation_score, perturbation_auc,
+            batch_values, controls renamed) and adata's other columns.
             uns["pca"] holds the PCA variance, uns["mantispy"] the mantispy records.
     """
     metadata, _, kept_metadata_cols, feature_cols = harmonize_cell_data(
@@ -71,7 +104,7 @@ def align_cells(
 
     mt.pp.normalize(cells, method="standardize", by=WELL_COLS, reference=None)
     degenerate = cells.var["degenerate_scale"].to_numpy()
-    print(f"Dropping {int(degenerate.sum())} features with no spread in some well")
+    _report_dropped(cells.var, degenerate)
     cells = cells[:, ~degenerate].copy()
     if np.isnan(cells.X).any():
         raise ValueError("Missing values remain after scaling each well")
@@ -111,6 +144,30 @@ def align_cells(
     }
     aligned.uns["mantispy"] = cells.uns["mantispy"]
     return aligned
+
+
+def _report_dropped(var: pd.DataFrame, dropped: np.ndarray) -> None:
+    """Print the features left out of PCA, why some well gives them no scale, and which wells."""
+    print(
+        f"Dropping {int(dropped.sum())} features from PCA for the whole combo, "
+        "as some well gives them no scale"
+    )
+    explained = np.zeros(len(var), dtype=bool)
+    for col, reason in [
+        ("unscaled_no_spread", "no spread among a well's controls"),
+        ("unscaled_few_controls", "fewer than 2 measured control values in a well"),
+    ]:
+        wells = var[col].astype(str).to_numpy()
+        hit = dropped & (wells != "")
+        explained |= hit
+        listing = ", ".join(
+            f"{name} ({w})" for name, w in zip(var.index[hit], wells[hit])
+        )
+        print(f"  {reason}: {int(hit.sum())}: {listing}")
+    other = dropped & ~explained
+    print(
+        f"  no spread among a well's cells: {int(other.sum())}: {', '.join(var.index[other])}"
+    )
 
 
 def perturbation_scores(cells: ad.AnnData, n_folds: int, min_cells: int) -> np.ndarray:

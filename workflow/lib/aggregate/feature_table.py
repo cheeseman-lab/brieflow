@@ -1,7 +1,7 @@
 """Build the feature tables: cells scaled on each well's controls, then construct and gene medians.
 
 Available functions:
-- scale_cells: Scale the filtered cells on each well's controls, then impute their missing values, with mantispy
+- scale_cells: Scale the filtered cells on each well's controls, then impute with mantispy
 - build_feature_table: Aggregate the scaled cells to constructs and genes
 - profile_table: Write aggregated profiles as brieflow's construct or gene table
 """
@@ -16,16 +16,17 @@ from lib.aggregate.cell_data_utils import prepare_alignment_data, split_cell_dat
 from lib.aggregate.filter import WELL_COLS, harmonize_cell_data, well_names
 
 NORMALIZE_METHODS = {"standard": "standardize", "mad": "mad_robustize"}
+KNN_DONORS = 10_000
 
 
 def scale_cells(adata: ad.AnnData, method: str) -> ad.AnnData:
-    """Scale the filtered cells on each well's controls, then impute their missing values from neighbours across the combo.
+    """Scale the filtered cells on each well's controls, then impute missing values combo-wide.
 
-    The feature table and align both read these cells. The scaling skips missing values and puts
-    every well on its controls' scale, so the imputation's distances mix comparable features and
-    its donors come from every well. A feature with no scale on a well's controls (no spread, or
-    no control value) is NaN in every cell of that well, as mt.pp.normalize leaves a feature with
-    no spread, and is not imputed there.
+    The feature table reads these cells and stores them for align. The scaling skips missing
+    values and puts every well on its controls' scale, so the imputation's distances mix
+    comparable features and its donors come from every well. A feature with no scale on a well's
+    controls (no spread, or fewer than two measured control values) is NaN in every cell of that
+    well, as mt.pp.normalize leaves a feature with no spread, and is not imputed there.
 
     Args:
         adata (ad.AnnData): Cells written by filter, with at least two control cells per well.
@@ -33,19 +34,26 @@ def scale_cells(adata: ad.AnnData, method: str) -> ad.AnnData:
             "mad" ("mad_robustize").
 
     Returns:
-        ad.AnnData: A copy with the scaled, imputed X as float32; var gains
-            "degenerate_scale" from mt.pp.normalize and "n_imputed", the values imputed per
-            feature.
+        ad.AnnData: A copy with the scaled, imputed X as float32. var gains "degenerate_scale"
+            from mt.pp.normalize, "n_imputed", the values imputed per feature, and
+            "unscaled_no_spread" and "unscaled_few_controls", the wells (comma-separated)
+            where the feature has no scale for that reason.
 
     Raises:
         ValueError: If a missing value outside the unscaled features has no donor among the
-            cells mt.pp.impute samples.
+            cells sampled for the imputation.
     """
     if method not in NORMALIZE_METHODS:
         raise ValueError(f"Unknown scaling method: {method}. Use 'standard' or 'mad'.")
     # float32 as 1.5.2 scaled, so a feature constant up to float64 rounding has no spread
     cells = adata.copy()
     cells.X = np.asarray(cells.X, dtype=np.float32)
+    wells = well_names(cells)
+    controls = (cells.obs["Metadata_Control_Type"] == "negcon").to_numpy()
+    groups = [(well, np.flatnonzero(wells == well)) for well in pd.unique(wells)]
+    measured = [
+        (~np.isnan(cells.X[rows[controls[rows]]])).sum(axis=0) for _, rows in groups
+    ]
     # epsilon 0 as in 1.5.2; the default 1e-18 rescales features with a MAD that small
     mt.pp.normalize(
         cells,
@@ -55,40 +63,73 @@ def scale_cells(adata: ad.AnnData, method: str) -> ad.AnnData:
         epsilon=0,
     )
     X = np.asarray(cells.X)
-    wells = well_names(cells)
-    controls = (cells.obs["Metadata_Control_Type"] == "negcon").to_numpy()
-    unscaled = []
+    receivers = np.zeros(cells.n_obs, dtype=bool)
     n_missing = np.zeros(cells.n_vars, dtype=np.int64)
-    for well in pd.unique(wells):
-        rows = np.flatnonzero(wells == well)
+    blanks, few_controls, no_spread = [], [], []
+    for (well, rows), n_controls in zip(groups, measured, strict=True):
         blank = np.isnan(X[rows[controls[rows]]]).all(axis=0)
         X[np.ix_(rows, blank)] = np.nan
-        missing = np.isnan(X[rows]).sum(axis=0) * ~blank
-        n_missing += missing
-        unscaled.append((rows, blank))
+        missing = np.isnan(X[rows][:, ~blank])
+        receivers[rows] = missing.any(axis=1)
+        n_missing[~blank] += missing.sum(axis=0)
+        few = blank & (n_controls < 2)
+        blanks.append(blank)
+        few_controls.append(np.where(few, well, ""))
+        no_spread.append(np.where(blank & ~few, well, ""))
         print(
-            f"Well {well}: {int(blank.sum())} features with no scale on the controls are NaN, "
-            f"{int(missing.sum())} missing values to impute"
+            f"Well {well}: {int(blank.sum())} features with no scale on the controls are NaN "
+            f"({int(few.sum())} with fewer than 2 measured control values), "
+            f"{int(missing.sum())} missing values in {int(receivers[rows].sum())} cells to impute"
         )
-    if n_missing.any():
-        mt.pp.impute(cells, method="knn", n_neighbors=5)
-        X = np.asarray(cells.X)
+    if receivers.any():
+        filled = _impute(cells, receivers)
+        position = np.cumsum(receivers) - 1
         left = np.zeros(cells.n_vars, dtype=np.int64)
-        for rows, blank in unscaled:
-            X[np.ix_(rows, blank)] = np.nan
-            left += np.isnan(X[rows]).sum(axis=0) * ~blank
+        for (_, rows), blank in zip(groups, blanks, strict=True):
+            rows = rows[receivers[rows]]
+            need = np.isnan(X[rows]) & ~blank
+            X[rows] = np.where(need, filled[position[rows]], X[rows])
+            left += (need & np.isnan(X[rows])).sum(axis=0)
         if left.any():
             raise ValueError(
-                f"{int(left.sum())} missing values have no donor among the cells "
-                f"mt.pp.impute samples: {', '.join(cells.var_names[left > 0][:10])}; "
-                "lower drop_cols_threshold"
+                f"{int(left.sum())} missing values have no donor: none of the cells "
+                f"sampled as donors (at most {KNN_DONORS}) measured "
+                f"{', '.join(cells.var_names[left > 0][:10])}, which few cells measure"
             )
     cells.var["n_imputed"] = n_missing
+    cells.var["unscaled_no_spread"] = [
+        ",".join(filter(None, w)) for w in zip(*no_spread)
+    ]
+    cells.var["unscaled_few_controls"] = [
+        ",".join(filter(None, w)) for w in zip(*few_controls)
+    ]
     print(
-        f"Imputed {int(n_missing.sum())} values in {int((n_missing > 0).sum())} features "
-        f"from neighbours across {len(unscaled)} wells"
+        f"Imputed {int(n_missing.sum())} values in {int((n_missing > 0).sum())} features of "
+        f"{int(receivers.sum())} cells, from neighbours across {len(groups)} wells"
     )
     return cells
+
+
+def _impute(cells: ad.AnnData, receivers: np.ndarray) -> np.ndarray:
+    """The receivers' rows of X filled by mt.pp.impute's KNN, from a seeded donor sample.
+
+    Only the receivers and the donors go to mt.pp.impute, the donors drawn as mt.pp.impute
+    draws them (seed 0, at most KNN_DONORS of all cells), so a cell whose only NaN are unscaled
+    features is not imputed for nothing.
+    """
+    donors = np.arange(cells.n_obs)
+    if donors.size > KNN_DONORS:
+        donors = np.sort(
+            np.random.default_rng(0).choice(donors, size=KNN_DONORS, replace=False)
+        )
+    pool_rows = np.union1d(np.flatnonzero(receivers), donors)
+    pool = cells[pool_rows].copy()
+    pool.obs["knn_donor"] = np.isin(pool_rows, donors)
+    mt.pp.impute(
+        pool, method="knn", n_neighbors=5, reference="knn_donor", n_donors=None
+    )
+    cells.uns["mantispy"] = pool.uns["mantispy"]
+    return np.asarray(pool.X)[receivers[pool_rows]]
 
 
 def build_feature_table(

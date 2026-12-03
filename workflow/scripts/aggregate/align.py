@@ -2,9 +2,8 @@ import warnings
 
 import mantispy as mt
 
-from lib.aggregate.align import align_cells
+from lib.aggregate.align import align_cells, feature_table_cells
 from lib.aggregate.cell_data_utils import load_metadata_cols
-from lib.aggregate.feature_table import scale_cells
 
 # 1.5.2 drew the perturbation score's folds over cells, which mantispy warns about
 warnings.filterwarnings(
@@ -24,17 +23,17 @@ if snakemake.params.get("control_name_col") not in (None, pert_col):
 if batch_cols != ["plate", "well"]:
     raise ValueError("batch_cols is not supported on the mantispy branch yet")
 
-# Load the filtered cells
-filtered = mt.io.read(snakemake.input[0])
+# Load the filtered cells' metadata
+filtered = mt.io.read(snakemake.input.filtered, backed="r")
 
 if filtered.n_obs == 0:
     print("WARNING: No cells in input, writing empty output")
-    mt.io.write(filtered, snakemake.output[0])
+    mt.io.write(filtered.to_memory(), snakemake.output[0])
     exit(0)
 
-# Scale on each well's controls and impute, as the feature table does
+# The cells the feature table scaled on each well's controls and imputed
 print(f"Number of rows across all wells: {filtered.n_obs}")
-scaled = scale_cells(filtered, snakemake.params.feature_normalization)
+scaled = feature_table_cells(filtered, mt.io.read(snakemake.input.features))
 del filtered
 
 aligned = align_cells(

@@ -47,8 +47,7 @@ filtered = to_anndata(
 )
 del metadata, features
 
-# Drop missing values over the combo, then intensity outliers within each plate/well; imputation
-# follows scaling in the feature table and align
+# Drop missing values over the combo, then intensity outliers within each plate/well
 filtered = filter_by_well(
     filtered,
     drop_cols_threshold=snakemake.params.drop_cols_threshold,

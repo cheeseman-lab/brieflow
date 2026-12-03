@@ -44,7 +44,7 @@ if filtered.n_obs == 0:
     pd.DataFrame().to_csv(snakemake.output[2], sep="\t", index=False)
     exit(0)
 
-# Scale on each well's controls and impute, as align does
+# Scale on each well's controls and impute; align reads these cells from the first output
 scaled = scale_cells(filtered, snakemake.params.feature_normalization)
 del filtered
 

@@ -2,7 +2,7 @@
 
 Available filters:
 - filter_tables: Apply query_filter and perturbation_filter, then order the cells by well
-- filter_by_well: Drop features and cells with missing values, then intensity outliers with mantispy within each well
+- filter_by_well: Drop features and cells with missing values, then intensity outliers per well
 - drop_wells_without_controls: Drop the wells with fewer than two control cells
 - query_filter: Apply pandas query strings to filter cells
 - perturbation_filter: Remove cells without perturbation assignments
@@ -74,7 +74,7 @@ def filter_by_well(
     channel_names: list[str],
     contamination: float,
 ) -> ad.AnnData:
-    """Drop features and cells with missing values, then intensity outliers within each plate and well.
+    """Drop features and cells with missing values, then intensity outliers within each well.
 
     Every drop for missing values happens here, before drop_wells_without_controls counts each
     well's controls; the values left are imputed after scaling (feature_table.scale_cells).

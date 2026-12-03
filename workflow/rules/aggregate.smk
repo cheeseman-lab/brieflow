@@ -150,7 +150,8 @@ rule generate_feature_table:
 
 rule align:
     input:
-        AGGREGATE_OUTPUTS_MAPPED["filter"],
+        filtered=AGGREGATE_OUTPUTS_MAPPED["filter"][0],
+        features=AGGREGATE_OUTPUTS_MAPPED["generate_feature_table"][0],
     priority: 100
     output:
         AGGREGATE_OUTPUTS_MAPPED["align"],
@@ -167,7 +168,6 @@ rule align:
         ps_min_cells=config.get("aggregate", {}).get("ps_min_cells", 50),
         control_name_col=config.get("aggregate", {}).get("control_name_col"),
         tvn_batch_correction=config.get("aggregate", {}).get("tvn_batch_correction", True),
-        feature_normalization=config.get("aggregate", {}).get("feature_normalization", "standard"),
     script:
         "../scripts/aggregate/align.py"
 

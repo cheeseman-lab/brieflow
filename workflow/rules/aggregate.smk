@@ -332,6 +332,8 @@ rule bootstrap:
         exclusion_string=config.get("aggregate", {}).get("exclusion_string"),
         bootstrap_features_fp=config.get("aggregate", {}).get("bootstrap_features_fp", None),
         bootstrap_extra_features=config.get("aggregate", {}).get("bootstrap_extra_features", None),
+        bootstrap_method=config.get("aggregate", {}).get("bootstrap_method", "stouffer"),
+        bootstrap_median=config.get("aggregate", {}).get("bootstrap_median", "lower"),
     script:
         "../scripts/aggregate/bootstrap.py"
 

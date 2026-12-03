@@ -17,6 +17,8 @@ import pandas as pd
 from lib.aggregate.cell_data_utils import get_feature_table_cols
 
 NEG_LOG10_CAP = -np.log10(np.finfo(np.float64).eps)
+BOOTSTRAP_METHODS = ("stouffer", "order", "fisher", "median")
+BOOTSTRAP_MEDIANS = ("lower", "midpoint")
 
 
 def select_bootstrap_features(
@@ -56,13 +58,16 @@ def bootstrap_tables(
     features: List[str],
     exclusion_string: Optional[str] = None,
     control_scope: str = "pooled",
+    method: str = "stouffer",
+    median: str = "lower",
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """Test each gene and construct against the control guides with mt.tl.bootstrap_features.
 
     A construct's null draws one control construct in proportion to its cells, resamples as
-    many of its cells as the construct has and takes their median; a gene is tested on the
-    median of its constructs' medians (method="median", median="midpoint"). mantispy
-    computes these nulls exactly, so there are no simulations. Each control construct is its
+    many of its cells as the construct has and takes their median; `method` combines a gene's
+    constructs into one test, and method="median", median="midpoint" is 1.5.2's test of the
+    median of its constructs' medians. mantispy computes these nulls exactly, so there are no
+    simulations. Each control construct is its
     own gene, tested against the control constructs other than itself (test_reference); with
     fewer than two control constructs they are not tested and keep empty p-values.
 
@@ -73,6 +78,10 @@ def bootstrap_tables(
         exclusion_string (str, optional): Constructs whose Metadata_Label contains it are
             not tested and get no row; control cells stay in the null. Defaults to None.
         control_scope (str, optional): mantispy control_scope. Defaults to "pooled".
+        method (str, optional): mantispy's gene test, one of BOOTSTRAP_METHODS. Defaults
+            to "stouffer".
+        median (str, optional): The median of an even count, one of BOOTSTRAP_MEDIANS.
+            Defaults to "lower".
 
     Returns:
         Tuple[pd.DataFrame, pd.DataFrame]: (construct_results, gene_results).
@@ -83,7 +92,20 @@ def bootstrap_tables(
             per-feature columns, one row per gene sorted by gene.
             Controls are named by Metadata_Label ("<gene>_<id>"), and "_fdr" holds
             mantispy's Benjamini-Hochberg q-values over the tested rows.
+
+    Raises:
+        ValueError: If method or median is not one mantispy accepts.
     """
+    if method not in BOOTSTRAP_METHODS:
+        raise ValueError(
+            f"aggregate.bootstrap_method must be one of {', '.join(BOOTSTRAP_METHODS)}, "
+            f"got {method!r}"
+        )
+    if median not in BOOTSTRAP_MEDIANS:
+        raise ValueError(
+            f"aggregate.bootstrap_median must be one of {', '.join(BOOTSTRAP_MEDIANS)}, "
+            f"got {median!r}"
+        )
     replicate = "Metadata_sgRNA" if "Metadata_sgRNA" in adata.obs else "Metadata_Label"
     is_control = (adata.obs["Metadata_Control_Type"].astype(str) == "negcon").to_numpy()
     reported = np.ones(adata.n_obs, dtype=bool)
@@ -104,8 +126,8 @@ def bootstrap_tables(
         replicate=replicate,
         reference="negcon",
         control_scope=control_scope,
-        method="median",
-        median="midpoint",
+        method=method,
+        median=median,
         test_reference=test_reference,
     )
 

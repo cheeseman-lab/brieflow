@@ -250,6 +250,9 @@ GROUP_COLS
 BOOTSTRAP_CONTROL_SCOPE, BOOTSTRAP_REFERENCE_GROUP
   `aggregate.bootstrap_control_scope`, `aggregate.bootstrap_reference_group` · defaults `"pooled"`, `None`. The {term}`control scope <Control scope>` of the bootstrap null, and the group (usually the vehicle) that `reference_group` and `within_perturbation` pin it to. Only the defaults are supported yet; any other value stops the bootstrap with an error.
 
+BOOTSTRAP_METHOD, BOOTSTRAP_MEDIAN
+  `aggregate.bootstrap_method`, `aggregate.bootstrap_median` · defaults `"stouffer"`, `"lower"`. How the bootstrap turns a gene's constructs into one test, and which median an even count of cells (and, under `median`, of constructs) takes, passed to mantispy's `bootstrap_features`. `stouffer` sums the constructs' z-scores weighted by the root of their cells; `order` calls a gene only when a strict majority of its constructs agree; `fisher` lets one strongly significant construct call its gene; `median` tests the median of the constructs' medians. `lower` takes the lower of the two middle values, `midpoint` their mean. `median` with `midpoint` reproduces brieflow 1.5.2's test, but its exact null grows with the number of distinct values, so it does not scale to large screens. Any other value stops the bootstrap with an error.
+
 CHANNEL_COMBOS
   Written to the aggregate combo table (`aggregate.aggregate_combo_fp`) · default `None`. The {term}`channel combos <Channel combo>` to aggregate, as lists of channel names.
 

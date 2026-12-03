@@ -33,6 +33,8 @@ construct_results, gene_results = bootstrap_tables(
     features,
     exclusion_string=snakemake.params.exclusion_string,
     control_scope=snakemake.params.bootstrap_control_scope,
+    method=snakemake.params.bootstrap_method,
+    median=snakemake.params.bootstrap_median,
 )
 construct_results.to_csv(snakemake.output[0], sep="\t", index=False)
 gene_results.to_csv(snakemake.output[1], sep="\t", index=False)

@@ -44,6 +44,8 @@ aligned = align_cells(
     variance_or_ncomp=snakemake.params.variance_or_ncomp,
     tvn_batch_correction=snakemake.params.tvn_batch_correction,
     skip_perturbation_score=snakemake.params.skip_perturbation_score,
+    ps_n_folds=snakemake.params.ps_n_folds,
+    ps_min_cells=snakemake.params.ps_min_cells,
     drop_cols_threshold=snakemake.params.get("drop_cols_threshold"),
 )
 del filtered

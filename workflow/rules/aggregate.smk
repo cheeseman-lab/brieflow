@@ -164,6 +164,8 @@ rule align:
         variance_or_ncomp=config.get("aggregate", {}).get("variance_or_ncomp", 0.99),
         control_key=config.get("aggregate", {}).get("control_key"),
         skip_perturbation_score=config.get("aggregate", {}).get("skip_perturbation_score", True),
+        ps_n_folds=config.get("aggregate", {}).get("ps_n_folds", 10),
+        ps_min_cells=config.get("aggregate", {}).get("ps_min_cells", 50),
         control_name_col=config.get("aggregate", {}).get("control_name_col"),
         tvn_batch_correction=config.get("aggregate", {}).get("tvn_batch_correction", True),
         drop_cols_threshold=config.get("aggregate", {}).get("drop_cols_threshold"),

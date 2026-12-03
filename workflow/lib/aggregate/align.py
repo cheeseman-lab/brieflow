@@ -16,8 +16,6 @@ from lib.aggregate.anndata_io import from_tables
 from lib.aggregate.cell_data_utils import prepare_alignment_data, split_cell_data
 from lib.aggregate.filter import WELL_COLS, harmonize_cell_data
 
-# mantispy counts only the gene's cells, with one fold count; 1.5.2 also counted its control sample
-PERTURBATION_SCORE_ARGS = {"n_features": 200, "n_folds": 10, "min_cells": 50}
 SCORE_COLS = ["perturbation_score", "perturbation_auc"]
 
 
@@ -32,6 +30,8 @@ def align_cells(
     variance_or_ncomp: float | int | None,
     tvn_batch_correction: bool,
     skip_perturbation_score: bool,
+    ps_n_folds: int,
+    ps_min_cells: int,
     drop_cols_threshold: float | None = None,
 ) -> ad.AnnData:
     """Score, scale, reduce and align the filtered cells, in the order of brieflow 1.5.2's align.
@@ -48,6 +48,9 @@ def align_cells(
         tvn_batch_correction (bool): Align each Metadata_Batch's controls onto the pooled
             controls (TVN with CORAL); False fits one TVN on the pooled controls.
         skip_perturbation_score (bool): Leave perturbation_score and perturbation_auc missing.
+        ps_n_folds (int): Cross-validation folds of the perturbation score.
+        ps_min_cells (int): Cells a gene needs to be scored, counting only its own cells
+            (1.5.2 also counted its control sample).
         drop_cols_threshold (float | None): Pool-level NaN fraction at or above which a
             feature is dropped (harmonize_cell_data).
 
@@ -72,7 +75,7 @@ def align_cells(
     for col in SCORE_COLS:
         table[col] = np.nan
     if not skip_perturbation_score:
-        table[SCORE_COLS] = perturbation_scores(cells)
+        table[SCORE_COLS] = perturbation_scores(cells, ps_n_folds, ps_min_cells)
 
     mt.pp.normalize(cells, method="standardize", by=WELL_COLS, reference=None)
     degenerate = cells.var["degenerate_scale"].to_numpy()
@@ -118,7 +121,7 @@ def align_cells(
     return aligned
 
 
-def perturbation_scores(cells: ad.AnnData) -> np.ndarray:
+def perturbation_scores(cells: ad.AnnData, n_folds: int, min_cells: int) -> np.ndarray:
     """Each cell's perturbation score and its gene's AUC, from mt.tl.perturbation_score.
 
     The score reads the features scaled on each well's controls, as mantispy expects, without
@@ -128,6 +131,8 @@ def perturbation_scores(cells: ad.AnnData) -> np.ndarray:
         cells (ad.AnnData): Cells without missing values, with Metadata_Gene,
             Metadata_Control_Type and the well columns. The per-gene table is added to
             uns["mantispy"]["perturbation_score"].
+        n_folds (int): Cross-validation folds.
+        min_cells (int): Cells a gene needs to be scored; fewer leaves it unscored.
 
     Returns:
         np.ndarray: (n_obs, 2) score and AUC, missing for controls and unscored genes.
@@ -141,8 +146,10 @@ def perturbation_scores(cells: ad.AnnData) -> np.ndarray:
         groupby="Metadata_Gene",
         reference="negcon",
         replicate=None,
+        n_features=200,
+        n_folds=n_folds,
+        min_cells=min_cells,
         seed=0,
-        **PERTURBATION_SCORE_ARGS,
     )
     table = scored.uns["mantispy"]["perturbation_score"]
     cells.uns.setdefault("mantispy", {})["perturbation_score"] = table

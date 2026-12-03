@@ -280,6 +280,9 @@ TVN_BATCH_CORRECTION
 SKIP_PERTURBATION_SCORE
   `aggregate.skip_perturbation_score` · default `False`. Skip {term}`perturbation scoring <Perturbation score>`; `PS_PROBABILITY_THRESHOLD` and `PS_PERCENTILE_THRESHOLD` set which cells it keeps.
 
+PS_N_FOLDS, PS_MIN_CELLS
+  `aggregate.ps_n_folds`, `aggregate.ps_min_cells` · defaults `10`, `50`. Cross-validation folds of {term}`perturbation scoring <Perturbation score>`, and the cells a perturbation needs to be scored; one with fewer cells is left unscored. The minimum counts only the perturbation's own cells, not its control sample as earlier versions did.
+
 AGG_METHOD
   `aggregate.agg_method` · default `"median"`. `"median"` or `"mean"`.
 ```

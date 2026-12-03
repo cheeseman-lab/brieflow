@@ -75,6 +75,47 @@ def control_mask(perturbation_values, control_key, match="contains"):
     return perturbations.str.contains(control_key, na=False)
 
 
+def prepare_alignment_data(
+    metadata, features, batch_cols, pert_col, control_key, pert_id_col
+):
+    """Prepare batch values and split metadata and feature DataFrames.
+
+    Args:
+        metadata (pd.DataFrame): Input DataFrame containing metadata.
+        features (pd.DataFrame): DataFrame containing feature data.
+        batch_cols (list): List of column names used to generate batch values.
+        pert_col (str): Column name representing perturbation labels.
+        control_key (str | list): Key for identifying control samples in the metadata.
+        pert_id_col (str): Column name for perturbation IDs.
+
+    Returns:
+        tuple: metadata (pd.DataFrame), features (numpy.ndarray)
+    """
+    metadata = metadata.copy()
+
+    # Create batch values
+    batch_values = metadata[batch_cols[0]].astype(str)
+    for col in batch_cols[1:]:
+        batch_values = batch_values + "_" + metadata[col].astype(str)
+
+    # Add batch values to metadata
+    metadata["batch_values"] = batch_values
+
+    # Add unique number suffix to perturbation names based on pert_id_col
+    if control_key is not None and pert_col is not None and pert_id_col is not None:
+        mask = control_mask(metadata[pert_col], control_key, match="startswith")
+        metadata.loc[mask, pert_col] = (
+            metadata.loc[mask, pert_col].astype(str)
+            + "_"
+            + metadata.loc[mask, pert_id_col].astype(str)
+        )
+
+    # Extract feature data
+    features = features.to_numpy()
+
+    return metadata, features
+
+
 def join_well_annotations(metadata, well_annotations_fp):
     """Join per-well annotations onto cell metadata for splitting or grouping.
 
@@ -138,6 +179,29 @@ def join_well_annotations(metadata, well_annotations_fp):
     joined.index = metadata.index
 
     return joined
+
+
+def plate_well_order(table):
+    """Return the row positions that sort a table by plate, then well, keeping row order within a well.
+
+    Wells sort by row letters, then column number, so A2 comes before A10.
+
+    Args:
+        table (pd.DataFrame): Table with plate and well columns.
+
+    Returns:
+        np.ndarray: Row positions in plate, well order.
+    """
+    wells = table["well"].astype(str)
+    parts = wells.str.extract(r"^([A-Za-z]*)(\d*)$")
+    keys = pd.DataFrame(
+        {
+            "plate": table["plate"].to_numpy(),
+            "row": parts[0].fillna(wells).to_numpy(),
+            "number": pd.to_numeric(parts[1], errors="coerce").fillna(-1).to_numpy(),
+        }
+    )
+    return keys.sort_values(["plate", "row", "number"], kind="stable").index.to_numpy()
 
 
 RESERVED_METADATA_PREFIXES = ("offset_",)

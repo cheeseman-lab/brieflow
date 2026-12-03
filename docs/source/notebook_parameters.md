@@ -245,10 +245,13 @@ SPLIT_COL (parameter)
   `aggregate.split_col` · default `"class"`. Column whose values become separate datasets ({term}`cell classes <Cell class>`), each with its own embedding. `"class"` uses the classifier; an annotation column (for example `"treatment"`) splits by its values.
 
 GROUP_COLS
-  `aggregate.group_cols` · default `[]`. Annotation columns to aggregate within, so a profile is perturbation × group in one shared embedding, for example `["treatment"]`.
+  `aggregate.group_cols` · default `[]`. Annotation columns to aggregate within, so a profile is perturbation × group in one shared embedding. Not supported yet: a non-empty value stops aggregate with an error.
 
 BOOTSTRAP_CONTROL_SCOPE, BOOTSTRAP_REFERENCE_GROUP
-  `aggregate.bootstrap_control_scope`, `aggregate.bootstrap_reference_group` · defaults `"pooled"`, `None`. The {term}`control scope <Control scope>` of the bootstrap null, and the group (usually the vehicle) that `reference_group` and `within_perturbation` pin it to. Change from `pooled` when `GROUP_COLS` groups have different baselines or are treatments.
+  `aggregate.bootstrap_control_scope`, `aggregate.bootstrap_reference_group` · defaults `"pooled"`, `None`. The {term}`control scope <Control scope>` of the bootstrap null, and the group (usually the vehicle) that `reference_group` and `within_perturbation` pin it to. Only the defaults are supported yet; any other value stops the bootstrap with an error.
+
+BOOTSTRAP_METHOD, BOOTSTRAP_MEDIAN
+  `aggregate.bootstrap_method`, `aggregate.bootstrap_median` · defaults `"stouffer"`, `"lower"`. How the bootstrap turns a gene's constructs into one test, and which median an even count of cells (and, under `median`, of constructs) takes, passed to mantispy's `bootstrap_features`. `stouffer` sums the constructs' z-scores weighted by the root of their cells; `order` calls a gene only when a strict majority of its constructs agree; `fisher` lets one strongly significant construct call its gene; `median` tests the median of the constructs' medians. `lower` takes the lower of the two middle values, `midpoint` their mean. `median` with `midpoint` reproduces brieflow 1.5.2's test, but its exact null grows with the number of distinct values, so it does not scale to large screens. Any other value stops the bootstrap with an error.
 
 CHANNEL_COMBOS
   Written to the aggregate combo table (`aggregate.aggregate_combo_fp`) · default `None`. The {term}`channel combos <Channel combo>` to aggregate, as lists of channel names.
@@ -262,6 +265,12 @@ SECOND_OBJ_AGG_STRATEGY
 FILTER_QUERIES
   `aggregate.filter_queries` · default `None`. pandas query strings that cells must pass, for example `["mapped_single_gene == True"]`.
 
+DROP_COLS_THRESHOLD, DROP_ROWS_THRESHOLD, IMPUTE
+  `aggregate.drop_cols_threshold`, `aggregate.drop_rows_threshold`, `aggregate.impute` · defaults `0.1`, `0.01`, `True`. A feature missing in at least `DROP_COLS_THRESHOLD` of a combo's cells, pooled over its wells, is dropped, then a cell missing at least `DROP_ROWS_THRESHOLD` of the features left. With `IMPUTE` the remaining missing values are filled after each well is scaled on its controls (`FEATURE_NORMALIZATION`), from the nearest cells of the whole combo; without it every cell with a missing value is dropped. All of these drops happen before wells with fewer than two control cells are dropped. The intensity-outlier filter (`CONTAMINATION`) runs after them and before imputation; mantispy fills a missing value with the feature's mean for it. A feature with no scale on a well's controls (no spread, or fewer than two measured control values) is left missing in that well and is not imputed; the feature tables keep it for the other wells, but align leaves it out of PCA for the whole combo and logs it with the reason and the wells. The filtered object (`__filtered.h5ad`) and the single-cell object keep the raw values, missing values included as NaN.
+
+FEATURE_NORMALIZATION
+  `aggregate.feature_normalization` · default `"mad"` (`"standard"` when the key is missing from the config). How each well is scaled on its controls before imputation, for the feature tables and for align: `"standard"` (mean and standard deviation) or `"mad"` (median and MAD).
+
 PERTURBATION_NAME_COL
   `aggregate.perturbation_name_col` · default `"gene_symbol_0"`. Column that names each cell's {term}`perturbation <Perturbation>` and that profiles are aggregated on.
 
@@ -269,22 +278,19 @@ PERTURBATION_ID_COL
   `aggregate.perturbation_id_col` · default `"cell_barcode_0"`. Column identifying each {term}`construct <Construct>`. Should essentially always be set; `None` collapses constructs to genes and makes bootstrap p-values under-dispersed.
 
 CONTROL_KEY
-  `aggregate.control_key` · default `None`. The {term}`control key <Control key>`, for example `"nontargeting"`. `CONTROL_NAME_COL` (`aggregate.control_name_col`) matches it against another column.
+  `aggregate.control_key` · default `None`. The {term}`control key <Control key>`, for example `"nontargeting"`. `CONTROL_NAME_COL` (`aggregate.control_name_col`), which would match it against another column, is not supported yet: a column other than `PERTURBATION_NAME_COL` stops aggregate with an error.
 
 BATCH_COLS
-  `aggregate.batch_cols` · default `["plate", "well"]`. Metadata columns that define a batch for alignment and TVN.
-
-TVN_BATCH_CORRECTION
-  `aggregate.tvn_batch_correction` · default `True`. Fit {term}`TVN` per batch on that batch's controls. Set `False` when batches hold few control cells (it needs roughly ten per principal component per batch) or when only some batches contain controls.
+  `aggregate.batch_cols` · default `["plate", "well"]`. Metadata columns that define a batch for alignment and TVN. Only the default is supported yet; any other value stops aggregate with an error.
 
 SKIP_PERTURBATION_SCORE
   `aggregate.skip_perturbation_score` · default `False`. Skip {term}`perturbation scoring <Perturbation score>`; `PS_PROBABILITY_THRESHOLD` and `PS_PERCENTILE_THRESHOLD` set which cells it keeps.
 
+PS_N_FOLDS, PS_MIN_CELLS
+  `aggregate.ps_n_folds`, `aggregate.ps_min_cells` · defaults `10`, `50`. Cross-validation folds of {term}`perturbation scoring <Perturbation score>`, and the cells a perturbation needs to be scored; one with fewer cells is left unscored. The minimum counts only the perturbation's own cells, not its control sample as earlier versions did.
+
 AGG_METHOD
   `aggregate.agg_method` · default `"median"`. `"median"` or `"mean"`.
-
-NUM_SIMS
-  `aggregate.num_sims` · default `None`. Number of {term}`bootstrap <Bootstrap scoring>` simulations, for example `100000`. The bootstrap runs only for the cell classes and channel combos listed in `BOOTSTRAP_CELL_CLASS` and `BOOTSTRAP_CHANNEL_COMBO`.
 ```
 
 ## Cluster (`6_cluster.py`)

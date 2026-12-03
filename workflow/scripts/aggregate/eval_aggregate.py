@@ -1,11 +1,9 @@
 import random
 
 import matplotlib.pyplot as plt
+import mantispy as mt
 import numpy as np
-import pyarrow.parquet as pq
-import pyarrow.dataset as ds
-
-from lib.shared.parquet_io import pool_dataset
+import pandas as pd
 
 plt.rcParams.update(
     {
@@ -14,6 +12,7 @@ plt.rcParams.update(
     }
 )
 
+from lib.aggregate.anndata_io import to_cell_data
 from lib.aggregate.eval_aggregate import (
     nas_summary,
     plot_feature_distributions,
@@ -22,15 +21,11 @@ from lib.shared.eval import save_figure
 
 SUBSET_SIZE = 100000
 
-# Get merge dataset — filter out empty parquets to avoid schema conflicts
-non_empty_split = [
-    p for p in snakemake.input.split_datasets_paths if pq.read_metadata(p).num_rows > 0
-]
+# Get the combo's cells
+combo_cells = mt.io.read(snakemake.input.split_datasets_path, backed="r")
 
-if len(non_empty_split) == 0:
+if combo_cells.n_obs == 0:
     print("WARNING: No cells in input, writing empty eval outputs")
-    import pandas as pd
-
     pd.DataFrame().to_csv(snakemake.output[0], sep="\t", index=False)
     fig, ax = plt.subplots()
     ax.text(0.5, 0.5, "No data", ha="center", va="center")
@@ -43,15 +38,14 @@ if len(non_empty_split) == 0:
     plt.close(fig)
     exit(0)
 
-merge_data = pool_dataset(non_empty_split)
-total_rows = merge_data.count_rows()
+total_rows = combo_cells.n_obs
 # Choose random row indices
 n_sample = min(SUBSET_SIZE, total_rows)
 random_indices = np.random.choice(total_rows, size=n_sample, replace=False)
 random_indices.sort()
 # Load subset
-merge_data = merge_data.scanner().take(random_indices)
-merge_data = merge_data.to_pandas(use_threads=True, memory_pool=None)
+merge_data = to_cell_data(combo_cells[random_indices].to_memory())
+combo_cells.file.close()
 
 # Evaluate missing values
 nas_df, nas_fig = nas_summary(merge_data, vis_subsample=50000)
@@ -60,16 +54,20 @@ save_figure(
     nas_fig, snakemake.output[1], transparent=snakemake.params.transparent_figures
 )
 
-# Get aligned dataset
-aligned_data = ds.dataset(snakemake.input[0], format="parquet")
+# Get aligned cells
+aligned = mt.io.read(snakemake.input[0], backed="r")
 # Choose random row indices
-total_rows = aligned_data.count_rows()
+total_rows = aligned.n_obs
 n_sample = min(SUBSET_SIZE, total_rows)
 random_indices = np.random.choice(total_rows, size=n_sample, replace=False)
 random_indices.sort()
 # Load subset
-aligned_data = aligned_data.scanner().take(random_indices)
-aligned_data = aligned_data.to_pandas(use_threads=True, memory_pool=None)
+aligned_data = (
+    to_cell_data(aligned[random_indices].to_memory(), rep="X_tvn")
+    if total_rows
+    else pd.DataFrame()
+)
+aligned.file.close()
 
 # determine original and aligned columns
 random.seed(42)

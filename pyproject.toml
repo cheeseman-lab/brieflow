@@ -8,6 +8,7 @@ version = "1.5.2"
 description = "Package for processing data from optical poooled screens."
 readme = "README.md"
 license = { file = "LICENSE" }
+requires-python = ">=3.13"
 dependencies = [
   "numba==0.65.1",
   "snakemake==9.19.0",
@@ -29,8 +30,6 @@ dependencies = [
   "cp-measure==0.1.18",
   "decorator==5.3.1",
   "python-igraph==1.0.0",
-  "leidenalg==0.11.0",
-  "phate==2.0.0",
   "statsmodels==0.14.6",
   "dill==0.4.1",
   "xgboost==3.2.0",
@@ -53,9 +52,12 @@ dependencies = [
   "scikit-learn==1.8.0",
   "polars[rtcompat]==1.39.3",
   "pyarrow==25.0.1",
-  "anndata==0.12.10",
+  "anndata==0.13.4",
+  "scanpy==1.13.0",
+  "mantispy @ git+https://github.com/scverse/mantispy@49ceb8accd8c0ce5a03620ae25968fcc324a719b",
+  "leidenalg==0.12.0",
   "ome-zarr==0.13.0",
-  "zarr==3.1.6",
+  "zarr==3.4.1",
   "numcodecs==0.16.5",
   "dask[array]==2026.1.1",
   "fsspec==2026.6.0",

@@ -1,22 +1,9 @@
-import gc
-import math
-
-import polars as pl
-import pyarrow as pa
-import pyarrow.parquet as pq
+import mantispy as mt
 import pandas as pd
-import numpy as np
 
-from lib.aggregate.align import prepare_alignment_data, centerscale_on_controls
-from lib.aggregate.cell_data_utils import (
-    load_metadata_cols,
-    split_cell_data,
-    control_mask,
-    GROUP_KEY_SEP,
-)
+from lib.aggregate.cell_data_utils import load_metadata_cols
 from lib.aggregate.bootstrap import create_pseudogene_groups
-from lib.aggregate.filter import harmonize_pool_schema
-from lib.shared.parquet_io import pool_dataset
+from lib.aggregate.feature_table import build_feature_table, scale_cells
 
 # Validate required params
 for _param_name in ["perturbation_name_col", "control_key", "metadata_cols_fp"]:
@@ -27,10 +14,15 @@ for _param_name in ["perturbation_name_col", "control_key", "metadata_cols_fp"]:
 pert_col = snakemake.params.perturbation_name_col
 pert_id_col = snakemake.params.perturbation_id_col or pert_col
 control_key = snakemake.params.control_key
-# Column used with control_key to identify controls; falls back to pert_col when unset.
-control_name_col = snakemake.params.get("control_name_col") or pert_col
-num_batches = snakemake.params.num_align_batches
-group_cols = list(snakemake.params.get("group_cols", None) or [])
+batch_cols = list(snakemake.params.batch_cols)
+
+# Settings the mantispy calls cannot express yet
+if snakemake.params.get("group_cols"):
+    raise ValueError("group_cols is not supported on the mantispy branch yet")
+if snakemake.params.get("control_name_col") not in (None, pert_col):
+    raise ValueError("control_name_col is not supported on the mantispy branch yet")
+if batch_cols != ["plate", "well"]:
+    raise ValueError("batch_cols is not supported on the mantispy branch yet")
 
 if pert_id_col == pert_col:
     print(
@@ -41,249 +33,49 @@ if pert_id_col == pert_col:
         "construct column (e.g. cell_barcode_0 or sgRNA_0)."
     )
 
-# Load cell data using PyArrow dataset (lazy - no data loaded yet)
-print("Loading cell data as PyArrow dataset...")
-# Filter out empty parquet files to avoid schema conflicts
-non_empty_paths = [
-    p for p in snakemake.input.filtered_paths if pq.read_metadata(p).num_rows > 0
-]
+# Load the filtered cells
+print("Loading filtered cells...")
+filtered = mt.io.read(snakemake.input[0])
 
-if len(non_empty_paths) == 0:
+if filtered.n_obs == 0:
     print("WARNING: No cells in input, writing empty outputs")
-    pd.DataFrame().to_parquet(snakemake.output[0], index=False)
+    mt.io.write(filtered, snakemake.output[0])
     pd.DataFrame().to_csv(snakemake.output[1], sep="\t", index=False)
     pd.DataFrame().to_csv(snakemake.output[2], sep="\t", index=False)
     exit(0)
 
-cell_dataset = pool_dataset(non_empty_paths)
+# Scale on each well's controls and impute; align reads these cells from the first output
+scaled = scale_cells(filtered, snakemake.params.feature_normalization)
+del filtered
 
-# Determine columns
-cell_data_cols = cell_dataset.schema.names
-use_classifier = snakemake.params.use_classifier
-metadata_cols = load_metadata_cols(snakemake.params.metadata_cols_fp, use_classifier)
-missing_group_cols = [col for col in group_cols if col not in cell_data_cols]
-if missing_group_cols:
-    raise ValueError(
-        f"aggregate group_cols not found in cell data: {missing_group_cols}"
-    )
-metadata_cols += [col for col in group_cols if col not in metadata_cols]
-
-# Harmonize the pool's column set once (drop partial cols, apply pool-level drop_cols_threshold).
-existing_metadata_cols, feature_cols, _pool_report = harmonize_pool_schema(
-    non_empty_paths,
-    metadata_cols,
-    drop_cols_threshold=snakemake.params.get("drop_cols_threshold"),
+# Construct medians and gene medians of the scaled cells
+features_cells, construct_table, final_gene_table = build_feature_table(
+    scaled,
+    perturbation_name_col=pert_col,
+    perturbation_id_col=snakemake.params.perturbation_id_col,
+    control_key=control_key,
+    metadata_cols=load_metadata_cols(
+        snakemake.params.metadata_cols_fp, snakemake.params.use_classifier
+    ),
+    batch_cols=batch_cols,
 )
-
-print(
-    f"Number of metadata columns: {len(existing_metadata_cols)} | Number of feature columns: {len(feature_cols)}"
-)
-
-# Count total rows
-total_rows = cell_dataset.count_rows()
-print(f"Total rows across all parquet files: {total_rows}")
-
-# Create random indices for batched processing (like align.py)
-np.random.seed(0)
-all_indices = np.random.permutation(total_rows)
-chunk_size = math.ceil(total_rows / num_batches)
-subset_indices = [
-    all_indices[i * chunk_size : (i + 1) * chunk_size] for i in range(num_batches)
-]
-
-print(f"Processing data in {num_batches} batch(es), ~{chunk_size} rows per batch")
-
-# Initialize outputs
-aligned_output = snakemake.output[0]
-writer = None
-
-# Construct medians come from the aligned parquet after the loop, not accumulators
-# Process each batch
-for batch_idx, indices in enumerate(subset_indices):
-    print(
-        f"\n=== Processing batch {batch_idx + 1}/{num_batches} with {len(indices)} cells ==="
-    )
-
-    # Load only this batch using .scanner().take() (like align.py)
-    indices_sorted = np.sort(indices)  # Sort for efficient reading
-    batch_df = (
-        cell_dataset.scanner(columns=existing_metadata_cols + feature_cols)
-        .take(pa.array(indices_sorted))
-        .to_pandas(use_threads=True)
-    )
-    print(f"Loaded batch shape: {batch_df.shape}")
-
-    # Split metadata and features
-    metadata, features = split_cell_data(batch_df, metadata_cols, float32=True)
-    del batch_df
-    gc.collect()
-
-    # Prepare alignment data (add batch_values column)
-    metadata, features = prepare_alignment_data(
-        metadata,
-        features,
-        snakemake.params.batch_cols,
-        pert_col,
-        control_key,
-        pert_id_col,
-    )
-    features = features.astype(np.float32)
-
-    # Centerscale features on controls
-    features = centerscale_on_controls(
-        features,
-        metadata,
-        pert_col,
-        control_key,
-        "batch_values",
-        method=snakemake.params.feature_normalization,
-        control_col=control_name_col,
-    ).astype(np.float32)
-
-    # fold group values into the perturbation labels so a point is perturbation x group
-    if group_cols:
-        group_labels = metadata[group_cols[0]].astype(str)
-        for col in group_cols[1:]:
-            group_labels = group_labels + GROUP_KEY_SEP + metadata[col].astype(str)
-        metadata[pert_col] = (
-            metadata[pert_col].astype(str) + GROUP_KEY_SEP + group_labels
-        )
-        if pert_id_col != pert_col:
-            metadata[pert_id_col] = (
-                metadata[pert_id_col].astype(str) + GROUP_KEY_SEP + group_labels
-            )
-
-    # OUTPUT 1: Write center-scaled single-cell data incrementally
-    print(f"Writing batch {batch_idx + 1} to parquet...")
-    aligned_batch = pd.concat(
-        [metadata.reset_index(drop=True), pd.DataFrame(features, columns=feature_cols)],
-        axis=1,
-    )
-
-    # Write using PyArrow for incremental output (like align.py)
-    aligned_table = pa.Table.from_pandas(aligned_batch, preserve_index=False)
-    if writer is None:
-        writer = pq.ParquetWriter(aligned_output, aligned_table.schema)
-    # an integer column with nulls in one batch arrives as float; match the first batch
-    writer.write_table(aligned_table.cast(writer.schema, safe=False))
-
-    del aligned_table, aligned_batch
-    gc.collect()
-
-    # Clean up batch data
-    del metadata, features
-    gc.collect()
-
-# Close the parquet writer
-if writer is not None:
-    writer.close()
-print(f"\nSaved aligned cell data to: {aligned_output}")
-
-# TABLE 1: Construct-level table (one row per sgRNA), from the aligned parquet
-print("\n=== Creating construct-level table ===")
-
-# Carry control_name_col through the aggregation when it is a separate column
-_carry_control = control_name_col not in (pert_id_col, pert_col)
-# Carry group_cols too: the pseudo-gene loop below is scoped per group label
-_aggregated = {pert_id_col, pert_col} | (
-    {control_name_col} if _carry_control else set()
-)
-_carry_groups = [c for c in group_cols if c not in _aggregated]
-agg_exprs = [pl.first(pert_col).alias(pert_col), pl.len().alias("cell_count")]
-if _carry_control:
-    agg_exprs.append(pl.first(control_name_col).alias(control_name_col))
-agg_exprs += [pl.first(c).alias(c) for c in _carry_groups]
-# pl.median skips nulls and the parquet stores NaN as null, as np.nanmedian did
-agg_exprs += [pl.median(c).alias(c) for c in feature_cols]
-
-lf = pl.scan_parquet(aligned_output)
-construct_agg = (
-    lf.group_by(pert_id_col, maintain_order=True).agg(agg_exprs).collect().to_pandas()
-)
-
-construct_columns = [pert_id_col, pert_col]
-if _carry_control:
-    construct_columns.append(control_name_col)
-construct_columns += ["cell_count"] + feature_cols
-construct_table = construct_agg[construct_columns].copy()
-construct_table["cell_count"] = construct_table["cell_count"].astype(int)
-
-# Rebuild the construct -> group-label map for the per-group pseudo-gene loop
-if group_cols:
-    _labels = construct_agg[group_cols[0]].astype(str)
-    for col in group_cols[1:]:
-        _labels = _labels + GROUP_KEY_SEP + construct_agg[col].astype(str)
-    construct_group_map = dict(zip(construct_agg[pert_id_col], _labels))
-
+del scaled
+mt.io.write(features_cells, snakemake.output[0])
+feature_cols = list(features_cells.var_names)
+del features_cells
+print(f"\nSaved center-scaled cell data to: {snakemake.output[0]}")
 print(f"Construct table shape: {construct_table.shape}")
-
-# TABLE 2: Gene-level table (median of construct medians)
-print("\n=== Creating gene-level table ===")
-
-# Filter out controls for gene-level aggregation
-non_control_constructs = construct_table[
-    ~control_mask(construct_table[control_name_col], control_key)
-]
-
-# Calculate gene-level sample sizes (sum of construct cell counts)
-gene_sample_sizes = (
-    non_control_constructs.groupby(pert_col, observed=True)["cell_count"]
-    .sum()
-    .reset_index()
-)
-gene_sample_sizes.columns = [pert_col, "cell_count"]
-
-# Calculate gene-level medians (median of construct medians)
-gene_features = non_control_constructs.groupby(pert_col, sort=False, observed=True)[
-    feature_cols
-].median()
-gene_features = gene_features.reset_index()
-
-# Merge gene features with sample sizes
-gene_table = pd.merge(gene_features, gene_sample_sizes, on=pert_col, how="left")
-
-# Add controls to gene table (controls are their own "genes")
-control_constructs = construct_table[
-    control_mask(construct_table[control_name_col], control_key)
-]
-control_gene_table = control_constructs[[pert_col, "cell_count"] + feature_cols].copy()
-
-# Combine gene table with controls
-final_gene_table = pd.concat([gene_table, control_gene_table], ignore_index=True)
-
-# Reorder columns: gene, cell_count, features
-gene_columns = [pert_col, "cell_count"] + feature_cols
-final_gene_table = final_gene_table[gene_columns]
-
 print(f"Gene table shape: {final_gene_table.shape}")
+gene_columns = [pert_col, "cell_count"] + feature_cols
 
 # Add pseudo-gene entries if specified
 pseudogene_patterns = snakemake.params.pseudogene_patterns
 
 if pseudogene_patterns:
     print("Adding pseudo-gene entries to gene table...")
-
-    # Import the pseudo-gene grouping function
-    from lib.aggregate.bootstrap import create_pseudogene_groups
-
-    # Group pseudo-genes per group label, or they straddle groups and lose the suffix
-    if group_cols:
-        pseudogene_groups = []
-        construct_groups = construct_table[pert_id_col].map(construct_group_map)
-        for group_label in sorted(construct_groups.dropna().unique()):
-            group_pseudogenes, _ = create_pseudogene_groups(
-                construct_table[construct_groups == group_label],
-                pseudogene_patterns,
-                pert_col,
-                seed=42,
-            )
-            for pseudogene_group in group_pseudogenes:
-                pseudogene_group["pseudogene_id"] += f"{GROUP_KEY_SEP}{group_label}"
-            pseudogene_groups.extend(group_pseudogenes)
-    else:
-        pseudogene_groups, _ = create_pseudogene_groups(
-            construct_table, pseudogene_patterns, pert_col, seed=42
-        )
+    pseudogene_groups, _ = create_pseudogene_groups(
+        construct_table, pseudogene_patterns, pert_col, seed=42
+    )
 
     pseudogene_rows = []
 

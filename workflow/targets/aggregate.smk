@@ -1,7 +1,6 @@
 from lib.shared.file_utils import get_filename
 from lib.shared.compartment_utils import (
     add_compartment_metadata,
-    add_compartment_suffix,
     normalize_compartment_records,
 )
 from lib.shared.target_utils import map_outputs, outputs_to_targets
@@ -23,47 +22,46 @@ AGGREGATE_OUTPUTS = {
             "parquet",
         ),
     ],
+    "build_anndata": [
+        AGGREGATE_FP / "anndata" / get_filename({}, "cells", "h5ad"),
+    ],
     "split_datasets": [
         AGGREGATE_FP
-        / "parquets"
+        / "anndata"
         / get_filename(
             {
-                "plate": "{plate}",
-                "well": "{well}",
                 "cell_class": "{cell_class}",
                 "channel_combo": "{channel_combo}",
                 **AGGREGATE_COMPARTMENT_METADATA,
             },
-            "merge_data",
-            "parquet",
+            "cells",
+            "h5ad",
         ),
     ],
     "filter": [
         AGGREGATE_FP
-        / "parquets"
+        / "anndata"
         / get_filename(
             {
-                "plate": "{plate}",
-                "well": "{well}",
                 "cell_class": "{cell_class}",
                 "channel_combo": "{channel_combo}",
                 **AGGREGATE_COMPARTMENT_METADATA,
             },
             "filtered",
-            "parquet",
+            "h5ad",
         ),
     ],
     "generate_feature_table": [
         AGGREGATE_FP
-        / "parquets"
+        / "anndata"
         / get_filename(
             {
                 "cell_class": "{cell_class}",
                 "channel_combo": "{channel_combo}",
                 **AGGREGATE_COMPARTMENT_METADATA,
             },
-            "features_singlecell",
-            "parquet",
+            "features",
+            "h5ad",
         ),
         AGGREGATE_FP
         / "tsvs"
@@ -90,7 +88,7 @@ AGGREGATE_OUTPUTS = {
     ],
     "align": [
         AGGREGATE_FP
-        / "parquets"
+        / "anndata"
         / get_filename(
             {
                 "cell_class": "{cell_class}",
@@ -98,7 +96,7 @@ AGGREGATE_OUTPUTS = {
                 **AGGREGATE_COMPARTMENT_METADATA,
             },
             "aligned",
-            "parquet",
+            "h5ad",
         ),
     ],
     "aggregate": [
@@ -163,6 +161,7 @@ AGGREGATE_OUTPUTS = {
 
 AGGREGATE_OUTPUT_MAPPINGS = {
     "aggregate_cells_second_objs": None,
+    "build_anndata": None,
     "split_datasets": None,
     "filter": None,
     "perturbation_score_filter": None,
@@ -201,8 +200,15 @@ AGGREGATE_OUTPUTS_MAPPED = map_outputs(AGGREGATE_OUTPUTS_FILTERED, AGGREGATE_OUT
 #     & (aggregate_wildcard_combos["channel_combo"].isin(["DAPI_WGA"]))
 # ]
 
-AGGREGATE_TARGETS_ALL = outputs_to_targets(
-    AGGREGATE_OUTPUTS_FILTERED, aggregate_wildcard_combos, AGGREGATE_OUTPUT_MAPPINGS_FILTERED
+# Outputs without plate/well wildcards expand once per plate/well row; keep each once
+AGGREGATE_TARGETS_ALL = list(
+    dict.fromkeys(
+        outputs_to_targets(
+            AGGREGATE_OUTPUTS_FILTERED,
+            aggregate_wildcard_combos,
+            AGGREGATE_OUTPUT_MAPPINGS_FILTERED,
+        )
+    )
 )
 
 
@@ -280,64 +286,7 @@ MONTAGE_TARGETS_ALL = (
 
 
 # Define bootstrap outputs
-# These are special because we dynamically derive outputs
-BOOTSTRAP_COMBO_STEM = add_compartment_suffix(
-    "{cell_class}__{channel_combo}",
-    "{compartment_combo}",
-    SPLIT_BY_COMPARTMENT,
-)
 BOOTSTRAP_OUTPUTS = {
-    # Data preparation outputs
-    "bootstrap_data_dir": AGGREGATE_FP
-    / "bootstrap"
-    / f"{BOOTSTRAP_COMBO_STEM}__bootstrap_data",
-    "construct_data": AGGREGATE_FP
-    / "bootstrap"
-    / f"{BOOTSTRAP_COMBO_STEM}__bootstrap_data"
-    / "{gene}__{construct}__construct_data.tsv",
-
-    # Input arrays
-    "controls_arr": AGGREGATE_FP / "bootstrap" / "inputs" / get_filename(
-        {
-            "cell_class": "{cell_class}",
-            "channel_combo": "{channel_combo}",
-            **AGGREGATE_COMPARTMENT_METADATA,
-        },
-        "controls_arr", "tsv"
-    ),
-    "construct_features_arr": AGGREGATE_FP / "bootstrap" / "inputs" / get_filename(
-        {
-            "cell_class": "{cell_class}",
-            "channel_combo": "{channel_combo}",
-            **AGGREGATE_COMPARTMENT_METADATA,
-        },
-        "construct_features_arr", "tsv"
-    ),
-    "sample_sizes": AGGREGATE_FP / "bootstrap" / "inputs" / get_filename(
-        {
-            "cell_class": "{cell_class}",
-            "channel_combo": "{channel_combo}",
-            **AGGREGATE_COMPARTMENT_METADATA,
-        },
-        "sample_sizes", "tsv"
-    ),
-
-    # Per-gene outputs: one row per construct, and the gene itself
-    "bootstrap_construct_pvals": AGGREGATE_FP
-    / "bootstrap"
-    / f"{BOOTSTRAP_COMBO_STEM}__constructs"
-    / "{gene}__pvals.tsv",
-    "bootstrap_gene_pvals": AGGREGATE_FP
-    / "bootstrap"
-    / f"{BOOTSTRAP_COMBO_STEM}__genes"
-    / "{gene}__pvals.tsv",
-
-    # Completion flag
-    "bootstrap_flag": AGGREGATE_FP
-    / "bootstrap"
-    / f"{BOOTSTRAP_COMBO_STEM}__bootstrap_complete.flag",
-
-    # Combined results
     "combined_construct_results": AGGREGATE_FP / "bootstrap" / get_filename(
         {
             "cell_class": "{cell_class}",

@@ -1,12 +1,29 @@
+from lib.aggregate.cell_data_utils import plate_well_order
 from lib.shared.compartment_utils import get_compartment_combo, format_rule_output
-from lib.shared.target_utils import output_to_input, map_wildcard_outputs
-from lib.shared.rule_utils import get_montage_inputs, get_bootstrap_inputs
+from lib.shared.target_utils import output_to_input
+from lib.shared.rule_utils import get_montage_inputs
 
 
 # Aggregate secondary object features into cell-level data
 SECOND_OBJ_DETECTION = config.get("phenotype", {}).get("second_obj_detection", False)
 # phenotype well-level paths nest by row/col in zarr mode; aggregate rules are keyed by plate/well
 _agg_well_expand = ["row", "col"] if IMG_FMT == "zarr" else []
+
+
+# (plate, well) pairs listed for a combo, in the aggregate combo table's row order
+def _combo_plate_wells(wildcards):
+    return [
+        (row.plate, row.well)
+        for row in aggregate_wildcard_combos.astype(str).itertuples()
+        if (row.cell_class, row.channel_combo, row.compartment_combo)
+        == (
+            wildcards.cell_class,
+            wildcards.channel_combo,
+            get_compartment_combo(
+                wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
+            ),
+        )
+    ]
 
 
 if SECOND_OBJ_DETECTION:
@@ -31,31 +48,51 @@ if SECOND_OBJ_DETECTION:
             "../scripts/aggregate/aggregate_cells_second_objs.py"
 
 
-# Create datasets with cell classes and channel combos
-rule split_datasets:
+# Build the single-cell object: classify each well's cells and stack the wells
+rule build_anndata:
     input:
-        # cell data (with or without secondary object features)
-        ancient(AGGREGATE_OUTPUTS["aggregate_cells_second_objs"])
-        if SECOND_OBJ_DETECTION
-        else ancient(MERGE_OUTPUTS["final_merge"]),
+        output_to_input(
+            AGGREGATE_OUTPUTS["aggregate_cells_second_objs"]
+            if SECOND_OBJ_DETECTION
+            else MERGE_OUTPUTS["final_merge"],
+            expansion_values=["plate", "well"],
+            metadata_combos=aggregate_wildcard_combos.iloc[
+                plate_well_order(aggregate_wildcard_combos)
+            ],
+            ancient_output=True,
+        ),
     priority: 100
     output:
-        map_wildcard_outputs(
-            aggregate_wildcard_combos,
-            AGGREGATE_OUTPUTS["split_datasets"][0],
-            ["cell_class", "channel_combo", "compartment_combo"],
-        ),
+        AGGREGATE_OUTPUTS_MAPPED["build_anndata"],
     params:
-        all_channels=config.get("phenotype", {}).get("channel_names"),
         metadata_cols_fp=config.get("classify", {}).get("metadata_cols_fp") or config.get("aggregate", {}).get("metadata_cols_fp"),
         classifier_path=config.get("classify", {}).get("classifier_path"),
         confidence_thresholds=config.get("classify", {}).get("confidence_thresholds"),
         class_title=config.get("classify", {}).get("class_title"),
         class_mapping=config.get("classify", {}).get("class_mapping"),
         well_annotations_fp=config.get("aggregate", {}).get("well_annotations_fp"),
+        perturbation_name_col=config.get("aggregate", {}).get("perturbation_name_col"),
+        perturbation_id_col=config.get("aggregate", {}).get("perturbation_id_col"),
+        control_key=config.get("aggregate", {}).get("control_key"),
+        batch_cols=config.get("aggregate", {}).get("batch_cols", ["plate", "well"]),
+    script:
+        "../scripts/aggregate/build_anndata.py"
+
+
+# Create one dataset per cell class, channel combo and compartment combo
+rule split_datasets:
+    input:
+        AGGREGATE_OUTPUTS["build_anndata"],
+    priority: 100
+    output:
+        AGGREGATE_OUTPUTS_MAPPED["split_datasets"],
+    params:
+        all_channels=config.get("phenotype", {}).get("channel_names"),
         split_col=config.get("aggregate", {}).get("split_col", "class"),
-        aggregate_wildcard_combos=aggregate_wildcard_combos,
-        split_by_compartment=SPLIT_BY_COMPARTMENT,
+        compartment_combo=lambda wildcards: get_compartment_combo(
+            wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
+        ),
+        plate_wells=_combo_plate_wells,
         second_obj_names=list(SECOND_OBJS) if SECOND_OBJ_DETECTION else [],
     script:
         "../scripts/aggregate/split_datasets.py"
@@ -77,6 +114,10 @@ rule filter:
             .get(wildcards.cell_class, [])
         ),
         perturbation_name_col=config.get("aggregate", {}).get("perturbation_name_col"),
+        perturbation_id_col=config.get("aggregate", {}).get("perturbation_id_col"),
+        control_key=config.get("aggregate", {}).get("control_key"),
+        batch_cols=config.get("aggregate", {}).get("batch_cols", ["plate", "well"]),
+        plate_wells=_combo_plate_wells,
         drop_cols_threshold=config.get("aggregate", {}).get("drop_cols_threshold", 0.1),
         drop_rows_threshold=config.get("aggregate", {}).get("drop_rows_threshold", 0.01),
         impute=config.get("aggregate", {}).get("impute", True),
@@ -88,18 +129,7 @@ rule filter:
 
 rule generate_feature_table:
     input:
-        filtered_paths=lambda wildcards: output_to_input(
-            AGGREGATE_OUTPUTS_MAPPED["filter"],
-            wildcards={
-                "cell_class": wildcards.cell_class,
-                "channel_combo": wildcards.channel_combo,
-                "compartment_combo": get_compartment_combo(
-                    wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
-                ),
-            },
-            expansion_values=["plate", "well"],
-            metadata_combos=aggregate_wildcard_combos,
-        ),
+        AGGREGATE_OUTPUTS_MAPPED["filter"],
     priority: 100
     output:
         AGGREGATE_OUTPUTS_MAPPED["generate_feature_table"],
@@ -112,28 +142,16 @@ rule generate_feature_table:
         control_key=config.get("aggregate", {}).get("control_key"),
         control_name_col=config.get("aggregate", {}).get("control_name_col"),
         batch_cols=config.get("aggregate", {}).get("batch_cols", ["plate", "well"]),
-        num_align_batches=config.get("aggregate", {}).get("num_align_batches", 1),
         feature_normalization=config.get("aggregate", {}).get("feature_normalization", "standard"),
         pseudogene_patterns=config.get("aggregate", {}).get("pseudogene_patterns", None),
-        drop_cols_threshold=config.get("aggregate", {}).get("drop_cols_threshold"),
     script:
         "../scripts/aggregate/generate_feature_table.py"
 
 
 rule align:
     input:
-        filtered_paths=lambda wildcards: output_to_input(
-            AGGREGATE_OUTPUTS_MAPPED["filter"],
-            wildcards={
-                "cell_class": wildcards.cell_class,
-                "channel_combo": wildcards.channel_combo,
-                "compartment_combo": get_compartment_combo(
-                    wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
-                ),
-            },
-            expansion_values=["plate", "well"],
-            metadata_combos=aggregate_wildcard_combos,
-        ),
+        filtered=AGGREGATE_OUTPUTS_MAPPED["filter"][0],
+        features=AGGREGATE_OUTPUTS_MAPPED["generate_feature_table"][0],
     priority: 100
     output:
         AGGREGATE_OUTPUTS_MAPPED["align"],
@@ -145,11 +163,10 @@ rule align:
         batch_cols=config.get("aggregate", {}).get("batch_cols", ["plate", "well"]),
         variance_or_ncomp=config.get("aggregate", {}).get("variance_or_ncomp", 0.99),
         control_key=config.get("aggregate", {}).get("control_key"),
-        num_align_batches=config.get("aggregate", {}).get("num_align_batches", 1),
         skip_perturbation_score=config.get("aggregate", {}).get("skip_perturbation_score", True),
+        ps_n_folds=config.get("aggregate", {}).get("ps_n_folds", 10),
+        ps_min_cells=config.get("aggregate", {}).get("ps_min_cells", 50),
         control_name_col=config.get("aggregate", {}).get("control_name_col"),
-        tvn_batch_correction=config.get("aggregate", {}).get("tvn_batch_correction", True),
-        drop_cols_threshold=config.get("aggregate", {}).get("drop_cols_threshold"),
     script:
         "../scripts/aggregate/align.py"
 
@@ -178,18 +195,7 @@ rule eval_aggregate:
         # aggregated gene data
         AGGREGATE_OUTPUTS_MAPPED["align"],
         # class merge data
-        split_datasets_paths=lambda wildcards: output_to_input(
-            AGGREGATE_OUTPUTS_MAPPED["split_datasets"],
-            wildcards={
-                "cell_class": wildcards.cell_class,
-                "channel_combo": wildcards.channel_combo,
-                "compartment_combo": get_compartment_combo(
-                    wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
-                ),
-            },
-            expansion_values=["plate", "well"],
-            metadata_combos=aggregate_wildcard_combos,
-        ),
+        split_datasets_path=AGGREGATE_OUTPUTS_MAPPED["split_datasets"][0],
     priority: 100
     output:
         AGGREGATE_OUTPUTS_MAPPED["eval_aggregate"],
@@ -219,7 +225,6 @@ checkpoint prepare_montage_data:
                 "channel_combo": aggregate_wildcard_combos["channel_combo"].iloc[0],
                 "compartment_combo": aggregate_wildcard_combos["compartment_combo"].iloc[0],
             },
-            expansion_values=["plate", "well"],
             metadata_combos=aggregate_wildcard_combos,
         )
     priority: 50
@@ -306,144 +311,36 @@ else:
 
 
 # BOOTSTRAP STATISTICAL TESTING
-# Bootstrap analysis is performed dynamically based on construct data
-# 1. Prepare bootstrap data and create checkpoint
-# 2. Bootstrap each gene and its constructs in one job, keeping only p-values
-# 3. Combine all results and create final outputs
 
-# Prepare bootstrap data and create checkpoint
-checkpoint prepare_bootstrap_data:
+# Test each gene and construct of a combo against the control guides
+rule bootstrap:
     input:
-        features_singlecell=lambda wildcards: format_rule_output(
+        lambda wildcards: format_rule_output(
             AGGREGATE_OUTPUTS["generate_feature_table"][0],
             wildcards,
             SPLIT_BY_COMPARTMENT,
             DEFAULT_COMPARTMENT_COMBO,
         ),
-        construct_table=lambda wildcards: format_rule_output(
-            AGGREGATE_OUTPUTS["generate_feature_table"][1],
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
-        gene_table=lambda wildcards: format_rule_output(
-            AGGREGATE_OUTPUTS["generate_feature_table"][2],
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
-    output:
-        directory(BOOTSTRAP_OUTPUTS["bootstrap_data_dir"]),
-        controls_arr=BOOTSTRAP_OUTPUTS["controls_arr"],
-        construct_features_arr=BOOTSTRAP_OUTPUTS["construct_features_arr"],
-        sample_sizes=BOOTSTRAP_OUTPUTS["sample_sizes"],
-    params:
-        metadata_cols_fp=config.get("aggregate", {}).get("metadata_cols_fp"),
-        use_classifier=config.get("classify", {}).get("classifier_path") is not None,
-        perturbation_name_col=config.get("aggregate", {}).get("perturbation_name_col"),
-        perturbation_id_col=config.get("aggregate", {}).get("perturbation_id_col"),
-        group_cols=config.get("aggregate", {}).get("group_cols", []),
-        control_key=config.get("aggregate", {}).get("control_key"),
-        bootstrap_control_scope=config.get("aggregate", {}).get("bootstrap_control_scope", "pooled"),
-        bootstrap_reference_group=config.get("aggregate", {}).get("bootstrap_reference_group", None),
-        exclusion_string=config.get("aggregate", {}).get("exclusion_string"),
-        bootstrap_features_fp=config.get("aggregate", {}).get("bootstrap_features_fp", None),
-        bootstrap_extra_features=config.get("aggregate", {}).get("bootstrap_extra_features", None),
-    script:
-        "../scripts/aggregate/prepare_bootstrap_data.py"
-
-
-# Bootstrap each gene and its constructs
-rule bootstrap_gene:
-    input:
-        bootstrap_data_dir=lambda wildcards: format_rule_output(
-            BOOTSTRAP_OUTPUTS["bootstrap_data_dir"],
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
-        controls_arr=lambda wildcards: format_rule_output(
-            BOOTSTRAP_OUTPUTS["controls_arr"],
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
-        construct_features_arr=lambda wildcards: format_rule_output(
-            BOOTSTRAP_OUTPUTS["construct_features_arr"],
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
-        sample_sizes=lambda wildcards: format_rule_output(
-            BOOTSTRAP_OUTPUTS["sample_sizes"],
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
-        gene_table=lambda wildcards: format_rule_output(
-            AGGREGATE_OUTPUTS["generate_feature_table"][2],
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
-    output:
-        construct_pvals=BOOTSTRAP_OUTPUTS["bootstrap_construct_pvals"],
-        gene_pvals=BOOTSTRAP_OUTPUTS["bootstrap_gene_pvals"],
-    params:
-        num_sims=config.get("aggregate", {}).get("num_sims", 100000),
-        perturbation_name_col=config.get("aggregate", {}).get("perturbation_name_col"),
-        bootstrap_control_scope=config.get("aggregate", {}).get("bootstrap_control_scope", "pooled"),
-        bootstrap_reference_group=config.get("aggregate", {}).get("bootstrap_reference_group", None),
-        group_cols=config.get("aggregate", {}).get("group_cols", []),
-    script:
-        "../scripts/aggregate/bootstrap_gene.py"
-
-
-# Create final bootstrap completion flag
-rule initiate_bootstrap:
-    input:
-        lambda wildcards: get_bootstrap_inputs(
-            checkpoints.prepare_bootstrap_data,
-            BOOTSTRAP_OUTPUTS["bootstrap_construct_pvals"],
-            BOOTSTRAP_OUTPUTS["bootstrap_gene_pvals"],
-            wildcards.cell_class,
-            wildcards.channel_combo,
-            get_compartment_combo(
-                wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
-            ),
-            SPLIT_BY_COMPARTMENT,
-        ),
-    output:
-        touch(BOOTSTRAP_OUTPUTS["bootstrap_flag"]),
-
-
-# Combine bootstrap results for constructs and genes
-rule combine_bootstrap:
-    input:
-        bootstrap_flag=BOOTSTRAP_OUTPUTS["bootstrap_flag"],
     output:
         BOOTSTRAP_OUTPUTS["combined_construct_results"],
         BOOTSTRAP_OUTPUTS["combined_gene_results"],
     params:
-        constructs_dir=lambda wildcards: format_rule_output(
-            BOOTSTRAP_OUTPUTS["bootstrap_construct_pvals"].parent,
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
-        genes_dir=lambda wildcards: format_rule_output(
-            BOOTSTRAP_OUTPUTS["bootstrap_gene_pvals"].parent,
-            wildcards,
-            SPLIT_BY_COMPARTMENT,
-            DEFAULT_COMPARTMENT_COMBO,
-        ),
+        group_cols=config.get("aggregate", {}).get("group_cols", []),
+        bootstrap_control_scope=config.get("aggregate", {}).get("bootstrap_control_scope", "pooled"),
+        bootstrap_reference_group=config.get("aggregate", {}).get("bootstrap_reference_group", None),
+        pseudogene_patterns=config.get("aggregate", {}).get("pseudogene_patterns", None),
+        exclusion_string=config.get("aggregate", {}).get("exclusion_string"),
+        bootstrap_features_fp=config.get("aggregate", {}).get("bootstrap_features_fp", None),
+        bootstrap_extra_features=config.get("aggregate", {}).get("bootstrap_extra_features", None),
+        bootstrap_method=config.get("aggregate", {}).get("bootstrap_method", "stouffer"),
+        bootstrap_median=config.get("aggregate", {}).get("bootstrap_median", "lower"),
     script:
-        "../scripts/aggregate/combine_bootstrap.py"
+        "../scripts/aggregate/bootstrap.py"
 
 
 rule format_singlecell_anndata:
     input:
-        # Read raw filtered parquets (pre-normalization) so X holds raw features.
+        # Read raw filtered objects (pre-normalization, not imputed) so X holds raw features.
         # Stage-position + global pixel columns are already attached upstream in final_merge.
         filtered_paths=lambda wildcards: output_to_input(
             AGGREGATE_OUTPUTS_MAPPED["filter"],
@@ -453,7 +350,7 @@ rule format_singlecell_anndata:
                     wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
                 ),
             },
-            expansion_values=["plate", "well", "cell_class"],
+            expansion_values=["cell_class"],
             metadata_combos=aggregate_wildcard_combos,
         ),
     output:
@@ -465,6 +362,19 @@ rule format_singlecell_anndata:
         perturbation_name_col=config["aggregate"]["perturbation_name_col"],
         channel_names=config.get("phenotype", {}).get("channel_names"),
         channel_combo="{channel_combo}",
+        well_order=lambda wildcards: list(
+            dict.fromkeys(
+                (row.cell_class, row.plate, row.well)
+                for row in aggregate_wildcard_combos.astype(str).itertuples()
+                if (row.channel_combo, row.compartment_combo)
+                == (
+                    wildcards.channel_combo,
+                    get_compartment_combo(
+                        wildcards, SPLIT_BY_COMPARTMENT, DEFAULT_COMPARTMENT_COMBO
+                    ),
+                )
+            )
+        ),
     script:
         "../scripts/aggregate/format_singlecell_anndata.py"
 

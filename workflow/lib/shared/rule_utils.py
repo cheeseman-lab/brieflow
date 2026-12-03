@@ -2,9 +2,7 @@
 
 from pathlib import Path
 import re
-import glob
-from typing import Dict, List, Any, Union
-import pandas as pd
+from typing import Dict, List, Any
 
 
 def get_alignment_params(wildcards, config: Dict[str, Any]) -> Dict[str, Any]:
@@ -302,81 +300,6 @@ def get_montage_inputs(
         output_files.append(overlay_file)
 
     return output_files
-
-
-def list_bootstrap_constructs(
-    bootstrap_data_dir: Union[str, Path],
-) -> Dict[str, List[str]]:
-    """Map each gene to its constructs from the bootstrap checkpoint directory.
-
-    Args:
-        bootstrap_data_dir (Union[str, Path]): Directory of `{gene}__{construct}__construct_data.tsv`
-            files written by prepare_bootstrap_data.
-
-    Returns:
-        Dict[str, List[str]]: Gene to its construct ids, in sorted file order.
-    """
-    constructs_by_gene = {}
-    for construct_file in sorted(
-        glob.glob(f"{bootstrap_data_dir}/*__construct_data.tsv")
-    ):
-        construct_filename = Path(construct_file).stem.replace("__construct_data", "")
-        if "__" in construct_filename:
-            gene, construct = construct_filename.split("__")[:2]
-        else:
-            try:
-                construct_data = pd.read_csv(construct_file, sep="\t")
-                gene = str(construct_data["gene"].iloc[0])
-                construct = str(construct_data["construct_id"].iloc[0])
-            except Exception:
-                continue
-        constructs_by_gene.setdefault(gene, []).append(construct)
-    return constructs_by_gene
-
-
-def get_bootstrap_inputs(
-    checkpoint,
-    construct_pvals_pattern: Union[str, Path],
-    gene_pvals_pattern: Union[str, Path],
-    cell_class: str,
-    channel_combo: str,
-    compartment_combo: str,
-    split_by_compartment: bool,
-) -> List[str]:
-    """Get every per-gene bootstrap output for the completion flag.
-
-    Args:
-        checkpoint: Checkpoint object containing bootstrap data directory information.
-        construct_pvals_pattern (Union[str, Path]): Template string for a gene's construct p-value file.
-        gene_pvals_pattern (Union[str, Path]): Template string for a gene's p-value file.
-        cell_class (str): Cell class for bootstrap analysis.
-        channel_combo (str): Channel combination for bootstrap analysis.
-        compartment_combo (str): Compartment combination for bootstrap analysis.
-        split_by_compartment (bool): Whether compartment-specific paths are enabled.
-
-    Returns:
-        List[str]: Construct and gene p-value file paths, two per gene.
-    """
-    checkpoint_wildcards = {
-        "cell_class": cell_class,
-        "channel_combo": channel_combo,
-    }
-    if split_by_compartment:
-        checkpoint_wildcards["compartment_combo"] = compartment_combo
-    bootstrap_data_dir = checkpoint.get(**checkpoint_wildcards).output[0]
-
-    outputs = []
-    for gene in list_bootstrap_constructs(bootstrap_data_dir):
-        for pattern in (construct_pvals_pattern, gene_pvals_pattern):
-            outputs.append(
-                str(pattern).format(
-                    cell_class=cell_class,
-                    channel_combo=channel_combo,
-                    compartment_combo=compartment_combo,
-                    gene=gene,
-                )
-            )
-    return outputs
 
 
 def get_call_cells_params(config: Dict[str, Any]) -> Dict[str, Any]:

@@ -1,5 +1,6 @@
 """Generate metrics for a brieflow run."""
 
+import anndata as ad
 import pandas as pd
 from pathlib import Path
 import numpy as np
@@ -403,33 +404,21 @@ def _get_single_aggregate_stats(
     feature_cols = [col for col in aggregated.columns if col.startswith("PC_")]
     feature_count = len(feature_cols)
 
-    # Count total cells from merge_data parquets (pre-filter)
-    # Use direct path instead of recursive glob for speed
-    merge_data_dir = aggregate_dir / "parquets"
-    well_data_location = {
-        "plate": "*",
-        "well": "*",
-        **data_location,
-    }
-    merge_data_paths = list(
-        merge_data_dir.glob(get_filename(well_data_location, "merge_data", "parquet"))
+    # Count total cells in the combo object (pre-filter)
+    combo_cells = ad.read_h5ad(
+        aggregate_dir / "anndata" / get_filename(data_location, "cells", "h5ad"),
+        backed="r",
     )
+    total_pre_filtered_cells = combo_cells.n_obs
+    combo_cells.file.close()
 
-    total_pre_filtered_cells = 0
-    for path in merge_data_paths:
-        parquet_file = pq.ParquetFile(path)
-        total_pre_filtered_cells += parquet_file.metadata.num_rows
-
-    # Count filtered cells from parquet metadata (fast)
-    filtered_dir = aggregate_dir / "parquets"
-    filtered_paths = list(
-        filtered_dir.glob(get_filename(well_data_location, "filtered", "parquet"))
+    # Count filtered cells in the filtered object (obs only)
+    filtered_cells = ad.read_h5ad(
+        aggregate_dir / "anndata" / get_filename(data_location, "filtered", "h5ad"),
+        backed="r",
     )
-
-    total_filtered_cells = 0
-    for path in filtered_paths:
-        parquet_file = pq.ParquetFile(path)
-        total_filtered_cells += parquet_file.metadata.num_rows
+    total_filtered_cells = filtered_cells.n_obs
+    filtered_cells.file.close()
 
     result = {
         "cell_class": cell_class,
@@ -471,46 +460,51 @@ def _calculate_batch_effects(
     split_by_compartment,
 ):
     """Calculate batch effect metrics (pre/post alignment)."""
+    from lib.aggregate.anndata_io import to_cell_data
     from lib.aggregate.cell_data_utils import control_mask
     from lib.phenotype.constants import DEFAULT_METADATA_COLS
-    from lib.shared.file_utils import load_parquet_subset
     from sklearn.feature_selection import f_classif
 
-    filtered_dir = aggregate_dir / "parquets"
-    # Use direct path instead of recursive glob for speed
-    data_location = add_compartment_metadata(
-        {
-            "plate": "*",
-            "well": "*",
-            "cell_class": cell_class,
-            "channel_combo": channel_combo,
-        },
+    combo_location = add_compartment_metadata(
+        {"cell_class": cell_class, "channel_combo": channel_combo},
         compartment_combo,
         split_by_compartment,
     )
-    filtered_paths = list(
-        filtered_dir.glob(get_filename(data_location, "filtered", "parquet"))
+    filtered_cells = ad.read_h5ad(
+        aggregate_dir / "anndata" / get_filename(combo_location, "filtered", "h5ad"),
+        backed="r",
     )
+    cell_wells = (
+        filtered_cells.obs["plate"].astype(str)
+        + "_"
+        + filtered_cells.obs["well"].astype(str)
+    ).to_numpy()
+    wells = list(dict.fromkeys(cell_wells))
+    well_subset = (filtered_cells, cell_wells)
 
-    # Load filtered data - sample from a subset of files to avoid
-    # opening many files for a tiny number of rows each
+    # Load filtered data - sample from a subset of wells to avoid
+    # reading a tiny number of rows from each
     sample_rows = n_rows if n_rows else 5000
     max_files = 10
     rows_per_file = max(100, sample_rows // max_files)
 
-    if len(filtered_paths) == 1:
-        filtered = load_parquet_subset(filtered_paths[0], sample_rows)
-    elif len(filtered_paths) <= max_files:
-        per_file = max(100, sample_rows // len(filtered_paths))
-        filtered_dfs = [load_parquet_subset(path, per_file) for path in filtered_paths]
-        filtered = pd.concat(filtered_dfs, ignore_index=True)
-    else:
-        # Sample a subset of files instead of reading tiny amounts from all
-        sampled_paths = np.random.choice(filtered_paths, size=max_files, replace=False)
+    if len(wells) == 1:
+        filtered = _load_well_subset(*well_subset, wells[0], sample_rows)
+    elif len(wells) <= max_files:
+        per_file = max(100, sample_rows // len(wells))
         filtered_dfs = [
-            load_parquet_subset(path, rows_per_file) for path in sampled_paths
+            _load_well_subset(*well_subset, well, per_file) for well in wells
         ]
         filtered = pd.concat(filtered_dfs, ignore_index=True)
+    else:
+        # Sample a subset of wells instead of reading tiny amounts from all
+        sampled_wells = np.random.choice(wells, size=max_files, replace=False)
+        filtered_dfs = [
+            _load_well_subset(*well_subset, well, rows_per_file)
+            for well in sampled_wells
+        ]
+        filtered = pd.concat(filtered_dfs, ignore_index=True)
+    filtered_cells.file.close()
 
     # Pre-alignment batch effects
     filtered = filtered.dropna(axis=1)
@@ -551,19 +545,17 @@ def _calculate_batch_effects(
     pre_align_p_median = np.median(valid_p_vals) if len(valid_p_vals) > 0 else np.nan
 
     # Post-alignment batch effects
-    aligned_location = add_compartment_metadata(
-        {"cell_class": cell_class, "channel_combo": channel_combo},
-        compartment_combo,
-        split_by_compartment,
-    )
-    aligned_path = (
-        aggregate_dir
-        / "parquets"
-        / get_filename(aligned_location, "aligned", "parquet")
+    aligned_cells = ad.read_h5ad(
+        aggregate_dir / "anndata" / get_filename(combo_location, "aligned", "h5ad"),
+        backed="r",
     )
 
     # Use same sample size as pre-alignment for consistency
-    aligned = load_parquet_subset(aligned_path, sample_rows)
+    aligned = to_cell_data(
+        aligned_cells[_subset_rows(aligned_cells.n_obs, sample_rows)].to_memory(),
+        rep="X_tvn",
+    )
+    aligned_cells.file.close()
 
     control_aligned = aligned[
         control_mask(aligned[perturbation_col], control_key, match="startswith")
@@ -597,6 +589,31 @@ def _calculate_batch_effects(
         "pre_alignment_batch_p_median": pre_align_p_median,
         "post_alignment_batch_p_median": post_align_p_median,
     }
+
+
+def _load_well_subset(filtered_cells, cell_wells, well, n_rows):
+    """A sample of one well's rows of a filtered object, as load_parquet_subset read the well's filtered parquet.
+
+    Args:
+        filtered_cells: Filtered object, backed.
+        cell_wells (np.ndarray): "plate_well" of each of its rows.
+        well (str): The well to sample.
+        n_rows (int): Number of rows to get.
+
+    Returns:
+        pd.DataFrame: The sampled rows, metadata then features.
+    """
+    from lib.aggregate.anndata_io import to_cell_data
+
+    positions = np.flatnonzero(cell_wells == well)
+    rows = positions[_subset_rows(len(positions), n_rows)]
+    return to_cell_data(filtered_cells[rows].to_memory())
+
+
+def _subset_rows(total_rows, n_rows, seed=42):
+    """The row positions load_parquet_subset reads from a table of total_rows rows, sorted."""
+    rng = np.random.default_rng(seed)
+    return np.sort(rng.choice(total_rows, size=min(n_rows, total_rows), replace=False))
 
 
 def get_cluster_stats(config):

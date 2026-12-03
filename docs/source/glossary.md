@@ -120,7 +120,7 @@ SPLIT_COL
   Per-well annotations are a TSV (`WELL_ANNOTATIONS_FP`) with columns `plate`, `well` and one column per experimental variable, joined onto every cell in aggregate; wells missing from it are left out. `SPLIT_COL` names the column whose values define the cell classes: `class` (the classifier output, the default) or an annotation column.
 
 Aggregate
-  The module that turns merged single cells into per-perturbation profiles: filtering, missing-value handling, perturbation scoring, PCA and TVN alignment, then a median or mean per construct and per gene, plus optional bootstrap statistics.
+  The module that turns merged single cells into per-perturbation profiles: filtering and dropping missing values, scaling each well on its controls and imputing the values still missing, perturbation scoring, PCA and TVN alignment, then a median or mean per construct and per gene, plus optional bootstrap statistics.
 
 Perturbation score
   A per-cell score of how strongly a cell shows its perturbation's phenotype, from a cross-validated logistic regression separating that perturbation's cells from controls on its top differential features, which are selected inside each fold. Aggregate can keep only cells above a probability or percentile threshold, and the regression's AUC per perturbation (`perturbation_auc`) lets cluster drop weak perturbations with `PERTURBATION_AUC_THRESHOLD`.
@@ -128,16 +128,16 @@ Perturbation score
 TVN
 Typical variation normalization
 Batch correction
-  Normalization that centers and scales the PCA embedding on control cells and then whitens it with CORAL so control variation is equal in every direction. With `TVN_BATCH_CORRECTION` on (the default) it is fit per batch (`BATCH_COLS`, usually plate and well) on that batch's controls, which also corrects batch effects; off, it is fit once on pooled controls.
+  Normalization that centers and scales the PCA embedding on control cells and then whitens it with CORAL so control variation is equal in every direction. It is fit per batch (`BATCH_COLS`, plate and well) on that batch's controls, which also corrects batch effects; a batch with no more control cells than PCA components is centered and scaled on its controls but not whitened, with a warning.
 
 Control key
   The perturbation value that marks control cells, for example `nontargeting` (`CONTROL_KEY`, `aggregate.control_key`). Cluster can override it with `CLUSTER_CONTROL_KEY` (`cluster.control_key`).
 
 Control scope
-  Which controls form the null that a point is compared with, in the aggregate bootstrap (`BOOTSTRAP_CONTROL_SCOPE`) and in cluster's distance to controls (`CONTROL_SCOPE`). `pooled` uses all controls; `within_group` uses controls in the point's own `GROUP_COLS` group; `reference_group` uses controls in the named reference group, such as the vehicle; `within_perturbation` uses the point's own perturbation in the reference group, so each treated arm is scored against its own vehicle arm and the control key plays no part.
+  Which controls form the null that a point is compared with, in the aggregate bootstrap (`BOOTSTRAP_CONTROL_SCOPE`) and in cluster's distance to controls (`CONTROL_SCOPE`). `pooled` uses all controls; `within_group` uses controls in the point's own `GROUP_COLS` group; `reference_group` uses controls in the named reference group, such as the vehicle; `within_perturbation` uses the point's own perturbation in the reference group, so each treated arm is scored against its own vehicle arm and the control key plays no part. The other scopes need `GROUP_COLS`, which aggregate does not support yet, so only `pooled` applies for now.
 
 Bootstrap scoring
-  Statistical testing of each construct and gene against a null built by repeatedly sampling control cells: each simulation draws one control construct and takes the median of a sample of its cells, a gene's null is the median of its constructs' nulls in each simulation, and a feature's two-tailed p-value is how often the null medians are more extreme than the observed one, followed by FDR correction. The null medians are counted as they are simulated and are not saved.
+  Statistical testing of each construct and gene against a null built by repeatedly sampling control cells: each simulation draws one control construct and takes the median of a sample of its cells, a gene's null is the median of its constructs' nulls in each simulation, and a feature's two-tailed p-value is how often the null medians are more extreme than the observed one, followed by FDR correction. The null medians are counted as they are simulated and are not saved. That median of the constructs' medians is the `median` option of `BOOTSTRAP_METHOD`; by default a gene combines its constructs' p-values instead (`stouffer`).
 ```
 
 ## Clustering and annotation
@@ -148,7 +148,7 @@ PHATE
 
 Leiden clustering
 Leiden resolution
-  Graph-based community detection on the PHATE diffusion graph. The resolution sets granularity: higher values give more, smaller clusters. Cluster writes one output directory per resolution in `FINAL_LEIDEN_RESOLUTIONS`.
+  Graph-based community detection on the PHATE diffusion graph, clusters numbered from the largest. The resolution sets granularity: higher values give more, smaller clusters. Cluster writes one output directory per resolution in `FINAL_LEIDEN_RESOLUTIONS`. brieflow installs leidenalg 0.12, which partitions the same graph differently from 0.11, so labels can differ from 1.5.2's on the same input; matching them would need leidenalg 0.11.0 and is not a goal.
 
 Benchmarks
   Reference gene sets used to score clusterings: CORUM protein complexes, KEGG pathways (group benchmarks) and STRING interactions (pair benchmarks) for the organism set by `SPECIES_ID`. Each resolution is scored against the real benchmark and a shuffled one.

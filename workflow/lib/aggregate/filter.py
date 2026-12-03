@@ -1,65 +1,254 @@
 """This module provides functions for filtering cell data during aggregation.
 
 Available filters:
+- filter_tables: Apply query_filter and perturbation_filter, then order the cells by well
+- filter_by_well: Drop features and cells with missing values, then intensity outliers per well
+- drop_wells_without_controls: Drop the wells with fewer than two control cells
 - query_filter: Apply pandas query strings to filter cells
 - perturbation_filter: Remove cells without perturbation assignments
-- missing_values_filter: Handle missing values through dropping or imputation
-- intensity_filter: Remove outliers based on channel intensities using LocalOutlierFactor
 - harmonize_pool_schema: Compute a consistent feature-column set for a pool of per-well parquets
+- harmonize_cell_data: A filtered object's metadata, X and its feature columns
 """
 
-import pandas as pd
+import anndata as ad
+import mantispy as mt
 import numpy as np
+import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
-from sklearn.impute import KNNImputer
-from sklearn.neighbors import LocalOutlierFactor
 
+from lib.aggregate.anndata_io import to_metadata
 from lib.aggregate.cell_data_utils import is_reserved_metadata_col
-from lib.shared.parquet_io import pool_dataset
+
+WELL_COLS = ["Metadata_Plate", "Metadata_Well"]
+
+
+def filter_tables(
+    metadata: pd.DataFrame,
+    features: pd.DataFrame,
+    wells: list[tuple] | None,
+    filter_queries: list[str] | None,
+    perturbation_name_col: str,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Apply query_filter and perturbation_filter, then order the cells by well as brieflow 1.5.2 pooled its per-well files.
+
+    Args:
+        metadata (pd.DataFrame): Cell metadata, row-aligned with features.
+        features (pd.DataFrame): Cell features.
+        wells (list[tuple] | None): (plate, well) pairs in pooling order; the cells keep their
+            order within a well. None keeps the input order.
+        filter_queries (list[str] | None): Query strings for query_filter.
+        perturbation_name_col (str): Column for perturbation_filter.
+
+    Returns:
+        tuple: (metadata, features). Metadata has the dtypes a parquet round trip gives, as
+            1.5.2's readers saw them.
+    """
+    metadata, features = query_filter(metadata, features, filter_queries)
+    metadata, features = perturbation_filter(metadata, features, perturbation_name_col)
+    if wells is not None:
+        listed = pd.MultiIndex.from_tuples(
+            list(dict.fromkeys(tuple(map(str, well)) for well in wells)),
+            names=["plate", "well"],
+        )
+        position = listed.get_indexer(
+            pd.MultiIndex.from_arrays(
+                [metadata["plate"].astype(str), metadata["well"].astype(str)]
+            )
+        )
+        if (position < 0).any():
+            raise ValueError("Cells of wells that are not listed for this combo")
+        order = np.argsort(position, kind="stable")
+        metadata = metadata.iloc[order].reset_index(drop=True)
+        features = features.iloc[order].reset_index(drop=True)
+    # parquet stores an object column of booleans without missing values as bool
+    metadata = pa.Table.from_pandas(metadata, preserve_index=False).to_pandas()
+    return metadata, features
+
+
+def filter_by_well(
+    adata: ad.AnnData,
+    drop_cols_threshold: float | None,
+    drop_rows_threshold: float | None,
+    impute: bool,
+    channel_names: list[str],
+    contamination: float,
+) -> ad.AnnData:
+    """Drop features and cells with missing values, then intensity outliers within each well.
+
+    Every drop for missing values happens here, before drop_wells_without_controls counts each
+    well's controls; the values left are imputed after scaling (feature_table.scale_cells).
+    Stops when no cells are left, as brieflow 1.5.2 wrote an empty well's file.
+
+    Args:
+        adata (ad.AnnData): Cells built by to_anndata, with Metadata_Plate and Metadata_Well.
+        drop_cols_threshold (float | None): A feature missing in at least this fraction of
+            the cells, pooled over every well, is dropped. None keeps every feature.
+        drop_rows_threshold (float | None): A cell missing at least this fraction of the
+            features left is dropped. None keeps every cell.
+        impute (bool): Keep the cells with missing values left, for scale_cells to impute;
+            False drops them.
+        channel_names (list[str]): Channels whose "_<channel>_mean" features mt.pp.outliers
+            scores.
+        contamination (float): Fraction of each well's cells mt.pp.outliers flags and filter
+            drops; 0 skips the outlier filter.
+
+    Returns:
+        ad.AnnData: The cells kept, in input order, with the features kept and their missing
+            values. var gains "intensity_mean"; obs gains "qc_outlier", "qc_outlier_score" and
+            "qc_fail" unless the outlier filter is skipped.
+    """
+    if adata.n_obs == 0:
+        print("WARNING: No cells to filter")
+        return adata
+
+    missing = np.isnan(adata.X)
+    if missing.any():
+        keep_features = np.ones(adata.n_vars, dtype=bool)
+        if drop_cols_threshold is not None:
+            keep_features = missing.mean(axis=0) < drop_cols_threshold
+            print(
+                f"Dropping {int((~keep_features).sum())} features missing in "
+                f"≥{drop_cols_threshold * 100}% of the cells; their missing values per well: "
+                f"{_per_well(adata, missing[:, ~keep_features].sum(axis=1))}"
+            )
+        missing = missing[:, keep_features]
+        keep_cells = np.ones(adata.n_obs, dtype=bool)
+        if drop_rows_threshold is not None:
+            keep_cells = missing.mean(axis=1) < drop_rows_threshold
+            print(
+                f"Dropped {int((~keep_cells).sum())} cells with "
+                f"≥{drop_rows_threshold * 100}% missing values: {_per_well(adata, ~keep_cells)}"
+            )
+        if not impute:
+            unimputed = keep_cells & missing.any(axis=1)
+            print(
+                f"Dropped {int(unimputed.sum())} cells with a missing value, as impute is "
+                f"off: {_per_well(adata, unimputed)}"
+            )
+            keep_cells &= ~unimputed
+        adata = adata[keep_cells, keep_features].copy()
+        if adata.n_obs == 0:
+            print("WARNING: No cells after the missing-value filter")
+            return adata
+    del missing
+
+    adata.var["intensity_mean"] = adata.var_names.str.endswith(
+        tuple(f"_{channel}_mean" for channel in channel_names)
+    )
+    if contamination == 0:
+        print("Contamination is 0, skipping intensity filtering")
+        return adata
+    mt.pp.outliers(
+        adata,
+        method="lof",
+        contamination=contamination,
+        key="intensity_mean",
+        by=WELL_COLS,
+    )
+    outlier = adata.obs["qc_outlier"].to_numpy()
+    print(
+        f"Dropping {int(outlier.sum())} intensity outliers: {_per_well(adata, outlier)}"
+    )
+    return adata[~outlier].copy()
+
+
+def drop_wells_without_controls(adata: ad.AnnData, min_controls: int = 2) -> ad.AnnData:
+    """Drop the wells with fewer than min_controls control cells, which cannot be scaled or aligned on their controls.
+
+    Args:
+        adata (ad.AnnData): Cells with Metadata_Plate, Metadata_Well and Metadata_Control_Type.
+        min_controls (int): Control cells a well needs to be kept.
+
+    Returns:
+        ad.AnnData: The cells of the wells kept, in input order; adata itself when no well is
+            dropped.
+
+    Raises:
+        ValueError: If every well of a non-empty adata is dropped.
+    """
+    wells = well_names(adata)
+    controls = (
+        pd.Series((adata.obs["Metadata_Control_Type"] == "negcon").to_numpy())
+        .groupby(wells, sort=False)
+        .sum()
+    )
+    dropped = controls[controls < min_controls]
+    if dropped.empty:
+        return adata
+    listing = ", ".join(f"{well} ({count})" for well, count in dropped.items())
+    if len(dropped) == len(controls):
+        raise ValueError(
+            f"Every well has fewer than {min_controls} control cells: {listing}"
+        )
+    for well, count in dropped.items():
+        print(
+            f"WARNING: Dropping well {well}: {count} control cell(s), "
+            f"fewer than the {min_controls} scaling and alignment need"
+        )
+    return adata[~np.isin(wells, dropped.index)].copy()
+
+
+def harmonize_cell_data(
+    adata: ad.AnnData,
+    metadata_cols: list[str],
+) -> tuple[pd.DataFrame, np.ndarray, list[str], list[str]]:
+    """Split a filtered object into its metadata and the feature columns every cell is scored on.
+
+    Every well of a filtered object has the same columns, so none is lost to a schema mismatch.
+
+    Args:
+        adata (ad.AnnData): Cells written by filter.
+        metadata_cols (list[str]): canonical metadata column names.
+
+    Returns:
+        tuple: (metadata, X, kept_metadata_cols, feature_cols).
+            metadata: to_metadata's table of adata.
+            X: adata.X as an array.
+            kept_metadata_cols, feature_cols: the columns harmonize_pool_schema would keep.
+
+    Raises:
+        ValueError: If a metadata column of adata is not in metadata_cols.
+    """
+    metadata = to_metadata(adata)
+    X = np.asarray(adata.X)
+    kept_metadata_cols, feature_cols = _pool_columns(
+        [*metadata.columns, *adata.var_names], metadata_cols
+    )
+    unlisted = [col for col in feature_cols if col not in adata.var_names]
+    if unlisted:
+        raise ValueError(f"Metadata columns missing from metadata_cols_fp: {unlisted}")
+    return metadata, X, kept_metadata_cols, feature_cols
 
 
 def harmonize_pool_schema(
     paths: list[str],
     metadata_cols: list[str],
-    drop_cols_threshold: float | None = None,
-) -> tuple[list[str], list[str], dict]:
+) -> tuple[list[str], list[str]]:
     """Compute a consistent (metadata, feature) column set for a multi-file pool.
 
-    When per-well filter decisions diverge — e.g. missing_values_filter drops
-    different columns in different wells because class composition varies — naive
+    When per-well files diverge — e.g. a well whose files lack some columns — naive
     pool reads via pyarrow's dataset union produce NaN blocks that break
     downstream operations (PCA, center-scale). This helper produces a single
-    harmonized column set to use across every scan of the pool, matching the
-    drop-column convention from missing_values_filter.
-
-    Steps:
-      1. Schema intersection across `paths`. Columns present in some but not all
-         files are "lost to per-well schema mismatch" (typically driven by
-         class-composition differences across wells) and logged per-file.
-      2. If `drop_cols_threshold` is provided, scan the intersected pool once and
-         drop any feature column whose pool-level NaN proportion is >= threshold.
-         Uses the same comparison as missing_values_filter.
-    Row-level NaN cleanup (drop_rows_threshold, impute) is intentionally
-    deferred to the caller so it can be applied on each working subset.
+    harmonized column set to use across every scan of the pool: the schema
+    intersection across `paths`. Columns present in some but not all files are
+    "lost to per-well schema mismatch" (typically driven by class-composition
+    differences across wells) and logged per-file.
 
     Args:
         paths (list[str]): parquet file paths forming the pool.
         metadata_cols (list[str]): canonical metadata column names. Only those
             present in every file are returned.
-        drop_cols_threshold (float | None): pool-level NaN proportion threshold
-            above which a feature column is dropped. None disables this step.
 
     Returns:
         tuple:
             kept_metadata_cols (list[str]) — the surviving `metadata_cols`, plus any
                 reserved metadata columns (see is_reserved_metadata_col) found in the
                 intersection but absent from `metadata_cols`,
-            kept_feature_cols (list[str]),
-            report (dict) — keys: "schema_mismatch" (dict file -> missing cols),
-                                  "threshold_dropped" (list of col names).
+            kept_feature_cols (list[str]).
     """
     if not paths:
-        return [], [], {"schema_mismatch": {}, "threshold_dropped": []}
+        return [], []
 
     per_file_schemas = {p: set(pq.read_schema(p).names) for p in paths}
     union_cols = set().union(*per_file_schemas.values())
@@ -83,48 +272,7 @@ def harmonize_pool_schema(
             )
             print(f"  {p.split('/')[-1]}: missing {len(missing)} col(s): {preview}")
 
-    # Preserve caller order for metadata cols; sort feature cols for determinism.
-    kept_metadata_cols = [c for c in metadata_cols if c in intersection_cols]
-    reserved_metadata_cols = sorted(
-        c
-        for c in intersection_cols
-        if c not in set(metadata_cols) and is_reserved_metadata_col(c)
-    )
-    kept_metadata_cols = kept_metadata_cols + reserved_metadata_cols
-    kept_feature_cols = sorted(
-        c for c in intersection_cols if c not in set(kept_metadata_cols)
-    )
-
-    threshold_dropped = []
-    if drop_cols_threshold is not None and kept_feature_cols:
-        # Unify the files' schemas permissively so pyarrow casts each file to it.
-        pool = pool_dataset(paths).to_table(columns=kept_feature_cols)
-        # Compute pool-level NaN proportion per column without materializing full pandas.
-        total_rows = pool.num_rows
-        if total_rows > 0:
-            for col_name in list(kept_feature_cols):
-                nulls = pool.column(col_name).null_count
-                if nulls / total_rows >= drop_cols_threshold:
-                    threshold_dropped.append(col_name)
-        if threshold_dropped:
-            print(
-                f"[pool] dropping {len(threshold_dropped)} column(s) with pool-level "
-                f"NaN proportion >= {drop_cols_threshold * 100:.1f}%: "
-                f"{', '.join(threshold_dropped[:10])}"
-                f"{', ...' if len(threshold_dropped) > 10 else ''}"
-            )
-            kept_feature_cols = [
-                c for c in kept_feature_cols if c not in threshold_dropped
-            ]
-
-    return (
-        kept_metadata_cols,
-        kept_feature_cols,
-        {
-            "schema_mismatch": schema_mismatch,
-            "threshold_dropped": threshold_dropped,
-        },
-    )
+    return _pool_columns(intersection_cols, metadata_cols)
 
 
 def query_filter(metadata, features, queries):
@@ -185,165 +333,35 @@ def perturbation_filter(
     )
 
 
-def missing_values_filter(
-    metadata,
-    features,
-    drop_cols_threshold=None,
-    drop_rows_threshold=None,
-    impute=False,
-    batch_size=1000,
-    sample_size=10000,
-):
-    """Filter cell data by handling missing values through dropping or batched imputation.
+def _pool_columns(columns, metadata_cols):
+    """Split a pool's columns as harmonize_pool_schema does.
 
-    Args:
-        metadata (pd.DataFrame): DataFrame containing metadata.
-        features (pd.DataFrame): DataFrame containing features.
-        drop_cols_threshold (float, optional): If provided, drops columns with NaN proportion >= threshold.
-                                              Range: 0.0-1.0. Defaults to None.
-        drop_rows_threshold (float, optional): If provided, drops rows with NaN proportion >= threshold.
-                                              Range: 0.0-1.0. Defaults to None.
-        impute (bool): Whether to impute remaining missing values after dropping. Defaults to False.
-        batch_size (int): Number of NA rows to process in each batch. Defaults to 1000.
-        sample_size (int): Number of non-NA rows to sample for each batch. Defaults to 10000.
-
-    Returns:
-        tuple: (filtered_metadata, filtered_features)
+    Metadata keeps the caller's order, followed by reserved metadata columns sorted; the
+    features are sorted, for determinism.
     """
-    # Get columns with missing values
-    cols_with_na = features.columns[features.isna().any()].tolist()
-
-    if not cols_with_na:
-        return metadata, features
-
-    # Handle column dropping based on threshold
-    if drop_cols_threshold is not None:
-        # Calculate proportion of NaN values in each column
-        na_proportions = features.isna().mean()
-
-        # Identify columns to drop based on threshold
-        cols_to_drop = na_proportions[
-            na_proportions >= drop_cols_threshold
-        ].index.tolist()
-
-        if cols_to_drop:
-            print(
-                f"Dropping {len(cols_to_drop)} columns with ≥{drop_cols_threshold * 100}% missing values"
-            )
-            features.drop(columns=cols_to_drop, inplace=True)
-
-    # Handle row dropping based on threshold
-    if drop_rows_threshold is not None:
-        # Calculate proportion of NaN values in each row
-        row_na_proportions = features.isna().sum(axis=1) / features.shape[1]
-
-        # Identify rows to keep (inverse of rows to drop)
-        rows_to_keep = row_na_proportions < drop_rows_threshold
-
-        original_row_count = features.shape[0]
-        features = features.loc[rows_to_keep]
-        metadata = metadata.loc[rows_to_keep]
-
-        print(
-            f"Dropped {original_row_count - features.shape[0]} rows with ≥{drop_rows_threshold * 100}% missing values"
-        )
-
-    # Impute remaining missing values if requested
-    if impute:
-        # Get updated list of columns with missing values
-        remaining_cols_with_na = features.columns[features.isna().any()].tolist()
-
-        if remaining_cols_with_na:
-            print(
-                f"Imputing {len(remaining_cols_with_na)} columns with remaining missing values using batched KNN"
-            )
-
-            # Cast integer columns to float64 before imputation (KNNImputer returns float64)
-            for col in remaining_cols_with_na:
-                if pd.api.types.is_integer_dtype(features[col]):
-                    features[col] = features[col].astype("float64")
-
-            # Use positional (iloc) indexing throughout since features.index may have duplicate labels.
-            has_na_mask = features[remaining_cols_with_na].isna().any(axis=1).to_numpy()
-            na_positions = np.flatnonzero(has_na_mask)
-            non_na_positions = np.flatnonzero(~has_na_mask)
-            col_positions = [
-                features.columns.get_loc(c) for c in remaining_cols_with_na
-            ]
-
-            np.random.seed(42)
-            for i in range(0, len(na_positions), batch_size):
-                batch_pos = na_positions[i : i + batch_size]
-                print(
-                    f"Imputing for batch {i // batch_size + 1} with {len(batch_pos)} NA rows"
-                )
-
-                sampled_non_na_pos = np.random.choice(
-                    non_na_positions,
-                    size=min(sample_size, len(non_na_positions)),
-                    replace=False,
-                )
-                combined_pos = np.concatenate([batch_pos, sampled_non_na_pos])
-
-                imputer = KNNImputer(n_neighbors=5)
-                imputed_values = imputer.fit_transform(
-                    features.iloc[combined_pos, col_positions].to_numpy()
-                )
-
-                features.iloc[batch_pos, col_positions] = imputed_values[
-                    : len(batch_pos)
-                ]
-
-    return metadata, features
-
-
-def intensity_filter(
-    metadata, features, channel_names=None, contamination=0.01
-) -> pd.DataFrame:
-    """Uses LocalOutlierFactor to filter outliers by channel intensities.
-
-    Derived from Recursion's EFAAR pipeline: https://github.com/recursionpharma/EFAAR_benchmarking/blob/60df3eb267de3ba13b95f720b2a68c85f6b63d14/efaar_benchmarking/efaar.py#L295
-
-    Args:
-        metadata (pd.DataFrame): DataFrame containing metadata.
-        features (pd.DataFrame): DataFrame containing features.
-        channel_names (list[str], optional): A list of channel names to use for intensity filtering. Defaults to None.
-        contamination (float, optional): The proportion of outliers to expect. Defaults to 0.01.
-
-    Returns:
-        tuple: (filtered_metadata, filtered_features) DataFrames with outliers removed.
-    """
-    # Handle contamination parameter validation
-    if contamination < 0 or contamination >= 0.5:
-        raise ValueError(
-            "Contamination must be between 0 (inclusive) and 0.5 (exclusive)"
-        )
-
-    if contamination == 0:
-        print("Contamination is 0, skipping intensity filtering")
-        return metadata, features
-
-    if len(metadata) == 0:
-        print("No cells to filter, skipping intensity filtering")
-        return metadata, features
-
-    # Identify feature cols
-    feature_cols = features.columns.tolist()
-
-    # Determine intensity columns
-    intensity_cols = [
-        col
-        for col in feature_cols
-        if any(col.endswith(f"_{channel}_mean") for channel in channel_names)
-    ]
-
-    # Fit LocalOutlierFactor to intensity cols and get mask
-    mask = LocalOutlierFactor(
-        contamination=contamination,
-        n_jobs=-1,
-    ).fit_predict(features[intensity_cols])
-
-    # Return filtered cell data
-    return metadata[mask == 1].reset_index(drop=True), features[mask == 1].reset_index(
-        drop=True
+    columns = set(columns)
+    kept_metadata_cols = [c for c in metadata_cols if c in columns]
+    reserved_metadata_cols = sorted(
+        c
+        for c in columns
+        if c not in set(metadata_cols) and is_reserved_metadata_col(c)
     )
+    kept_metadata_cols = kept_metadata_cols + reserved_metadata_cols
+    kept_feature_cols = sorted(c for c in columns if c not in set(kept_metadata_cols))
+    return kept_metadata_cols, kept_feature_cols
+
+
+def well_names(adata: ad.AnnData) -> np.ndarray:
+    """Each cell's "<plate>_<well>"."""
+    obs = adata.obs
+    return (
+        obs["Metadata_Plate"].astype(str) + "_" + obs["Metadata_Well"].astype(str)
+    ).to_numpy()
+
+
+def _per_well(adata: ad.AnnData, counts: np.ndarray) -> str:
+    """A per-cell count or mask summed within each well, as "<plate>_<well> <sum>, ..."."""
+    sums = pd.Series(np.asarray(counts, dtype=np.int64)).groupby(
+        well_names(adata), sort=False
+    )
+    return ", ".join(f"{well} {total}" for well, total in sums.sum().items())

@@ -14,7 +14,7 @@ _bootstrap_gene_results = lambda wildcards: format_rule_output(
 # Clean aggregate datasets
 rule clean_aggregate:
     input:
-        ancient(AGGREGATE_OUTPUTS["aggregate"]),
+        AGGREGATE_OUTPUTS["aggregate"],
     output:
         CLUSTER_OUTPUTS_MAPPED["clean_aggregate"],
     params:

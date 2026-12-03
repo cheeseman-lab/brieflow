@@ -41,7 +41,8 @@ def phate_leiden_pipeline(
                               If return_potential=True, also returns the reshaped potential array.
 
     Raises:
-        ValueError: If phate_distance_metric is not "euclidean" or "cosine".
+        ValueError: If phate_distance_metric is not "euclidean" or "cosine", or there are
+            fewer than 3 perturbations.
     """
     if phate_distance_metric not in ("euclidean", "cosine"):
         raise ValueError(
@@ -60,6 +61,8 @@ def phate_leiden_pipeline(
         X=aggregated_data[feature_cols].to_numpy(dtype=np.float64),
         obs=pd.DataFrame(index=aggregated_data.index.astype(str)),
     )
+    if adata.n_obs < 3:
+        raise ValueError(f"PHATE needs at least 3 perturbations, got {adata.n_obs}")
     knn = min(10, adata.n_obs - 1)
     if knn < 10:
         print(

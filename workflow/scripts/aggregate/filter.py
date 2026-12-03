@@ -57,7 +57,7 @@ filtered = filter_by_well(
     contamination=snakemake.params.contamination,
 )
 
-# Every step downstream reads these cells, so a well dropped here is dropped everywhere
+# Feature table, align and everything after them read these cells, so they share the kept wells
 filtered = drop_wells_without_controls(filtered)
 
 # Save filtered data

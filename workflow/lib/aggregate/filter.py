@@ -2,7 +2,7 @@
 
 Available filters:
 - filter_tables: Apply query_filter and perturbation_filter, then order the cells by well
-- filter_by_well: Drop missing values, impute and drop intensity outliers with mantispy, within each well
+- filter_by_well: Drop missing values, then impute and drop intensity outliers with mantispy within each well
 - drop_wells_without_controls: Drop the wells with fewer than two control cells
 - query_filter: Apply pandas query strings to filter cells
 - perturbation_filter: Remove cells without perturbation assignments
@@ -74,14 +74,14 @@ def filter_by_well(
     channel_names: list[str],
     contamination: float,
 ) -> ad.AnnData:
-    """Drop features and cells with missing values, impute the rest and drop intensity outliers, within each plate and well.
+    """Drop features and cells with missing values, then impute the rest and drop intensity outliers within each plate and well.
 
     Stops when no cells are left, as brieflow 1.5.2 wrote an empty well's file.
 
     Args:
         adata (ad.AnnData): Cells built by to_anndata, with Metadata_Plate and Metadata_Well.
         drop_cols_threshold (float | None): A feature missing in at least this fraction of
-            some well's cells is dropped from every well. None keeps every feature.
+            the cells, pooled over every well, is dropped. None keeps every feature.
         drop_rows_threshold (float | None): A cell missing at least this fraction of the
             features left is dropped. None keeps every cell.
         impute (bool): Fill the remaining missing values with mt.pp.impute's KNN, from the
@@ -104,15 +104,10 @@ def filter_by_well(
     if missing.any():
         keep_features = np.ones(adata.n_vars, dtype=bool)
         if drop_cols_threshold is not None:
-            well_missing = (
-                pd.DataFrame(missing)
-                .groupby([adata.obs[col].to_numpy() for col in WELL_COLS])
-                .mean()
-            )
-            keep_features = ~(well_missing >= drop_cols_threshold).any().to_numpy()
+            keep_features = missing.mean(axis=0) < drop_cols_threshold
             print(
                 f"Dropping {int((~keep_features).sum())} features missing in "
-                f"≥{drop_cols_threshold * 100}% of some well's cells"
+                f"≥{drop_cols_threshold * 100}% of the cells"
             )
         keep_cells = np.ones(adata.n_obs, dtype=bool)
         if drop_rows_threshold is not None:
@@ -198,8 +193,9 @@ def harmonize_cell_data(
     Args:
         adata (ad.AnnData): Cells written by filter.
         metadata_cols (list[str]): canonical metadata column names.
-        drop_cols_threshold (float | None): pool-level NaN proportion threshold
-            above which a feature column is dropped. None disables this step.
+        drop_cols_threshold (float | None): A feature missing in at least this fraction of
+            the cells, pooled over every well, is dropped, as in filter_by_well. None
+            disables this step.
 
     Returns:
         tuple: (metadata, X, kept_metadata_cols, feature_cols).

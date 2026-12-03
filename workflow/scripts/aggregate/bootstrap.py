@@ -12,8 +12,6 @@ if snakemake.params.bootstrap_control_scope != "pooled":
     raise ValueError(
         "bootstrap_control_scope is not supported on the mantispy branch yet"
     )
-if snakemake.params.get("num_sims") is not None:
-    print("num_sims has no effect: mantispy computes the bootstrap null exactly")
 
 print("Loading single-cell features data...")
 cells = mt.io.read(snakemake.input[0])

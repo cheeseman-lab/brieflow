@@ -23,10 +23,6 @@ if snakemake.params.get("control_name_col") not in (None, pert_col):
     raise ValueError("control_name_col is not supported on the mantispy branch yet")
 if batch_cols != ["plate", "well"]:
     raise ValueError("batch_cols is not supported on the mantispy branch yet")
-if snakemake.params.num_align_batches != 1:
-    print(
-        "num_align_batches has no effect on the feature table: every cell is scaled at once"
-    )
 
 if pert_id_col == pert_col:
     print(

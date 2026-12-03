@@ -76,13 +76,13 @@ def bootstrap_tables(
 
     Returns:
         Tuple[pd.DataFrame, pd.DataFrame]: (construct_results, gene_results).
-            construct_results: "gene", "construct", "sample_size", "num_sims", then
+            construct_results: "gene", "construct", "sample_size", then
             "<feature>_pval", "_neg_log10_pval", "_fdr", "_neg_log10_fdr" per feature,
             one row per construct sorted by gene and construct.
-            gene_results: "gene", "num_constructs", "total_cells", "num_sims", then the same
+            gene_results: "gene", "num_constructs", "total_cells", then the same
             per-feature columns, one row per gene sorted by gene.
-            Controls are named by Metadata_Label ("<gene>_<id>"), num_sims is empty, and
-            "_fdr" holds mantispy's Benjamini-Hochberg q-values over the tested rows.
+            Controls are named by Metadata_Label ("<gene>_<id>"), and "_fdr" holds
+            mantispy's Benjamini-Hochberg q-values over the tested rows.
     """
     replicate = "Metadata_sgRNA" if "Metadata_sgRNA" in adata.obs else "Metadata_Label"
     is_control = (adata.obs["Metadata_Control_Type"].astype(str) == "negcon").to_numpy()
@@ -129,20 +129,18 @@ def bootstrap_tables(
         )
         .reset_index()
     )
-    constructs["num_sims"] = np.nan
-    genes["num_sims"] = np.nan
 
     results = cells.uns["mantispy"]
     construct_results = _with_pvalues(
         constructs,
-        ["gene", "construct", "sample_size", "num_sims"],
+        ["gene", "construct", "sample_size"],
         results["bootstrap_guides"].rename(columns={"replicate": "construct"}),
         ["group", "construct"],
         features,
     )
     gene_results = _with_pvalues(
         genes,
-        ["gene", "num_constructs", "total_cells", "num_sims"],
+        ["gene", "num_constructs", "total_cells"],
         results["bootstrap"],
         ["group"],
         features,

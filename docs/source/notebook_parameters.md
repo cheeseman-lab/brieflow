@@ -282,9 +282,6 @@ SKIP_PERTURBATION_SCORE
 
 AGG_METHOD
   `aggregate.agg_method` · default `"median"`. `"median"` or `"mean"`.
-
-NUM_SIMS
-  `aggregate.num_sims` · default `None`. Accepted but has no effect on the {term}`bootstrap <Bootstrap scoring>`. The bootstrap runs only for the cell classes and channel combos listed in `BOOTSTRAP_CELL_CLASS` and `BOOTSTRAP_CHANNEL_COMBO`.
 ```
 
 ## Cluster (`6_cluster.py`)

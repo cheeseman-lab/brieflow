@@ -142,7 +142,6 @@ rule generate_feature_table:
         control_key=config.get("aggregate", {}).get("control_key"),
         control_name_col=config.get("aggregate", {}).get("control_name_col"),
         batch_cols=config.get("aggregate", {}).get("batch_cols", ["plate", "well"]),
-        num_align_batches=config.get("aggregate", {}).get("num_align_batches", 1),
         feature_normalization=config.get("aggregate", {}).get("feature_normalization", "standard"),
         pseudogene_patterns=config.get("aggregate", {}).get("pseudogene_patterns", None),
         drop_cols_threshold=config.get("aggregate", {}).get("drop_cols_threshold"),
@@ -164,7 +163,6 @@ rule align:
         batch_cols=config.get("aggregate", {}).get("batch_cols", ["plate", "well"]),
         variance_or_ncomp=config.get("aggregate", {}).get("variance_or_ncomp", 0.99),
         control_key=config.get("aggregate", {}).get("control_key"),
-        num_align_batches=config.get("aggregate", {}).get("num_align_batches", 1),
         skip_perturbation_score=config.get("aggregate", {}).get("skip_perturbation_score", True),
         control_name_col=config.get("aggregate", {}).get("control_name_col"),
         tvn_batch_correction=config.get("aggregate", {}).get("tvn_batch_correction", True),
@@ -334,7 +332,6 @@ rule bootstrap:
         exclusion_string=config.get("aggregate", {}).get("exclusion_string"),
         bootstrap_features_fp=config.get("aggregate", {}).get("bootstrap_features_fp", None),
         bootstrap_extra_features=config.get("aggregate", {}).get("bootstrap_extra_features", None),
-        num_sims=config.get("aggregate", {}).get("num_sims"),
     script:
         "../scripts/aggregate/bootstrap.py"
 

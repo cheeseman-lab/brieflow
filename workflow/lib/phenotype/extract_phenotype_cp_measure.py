@@ -3,16 +3,15 @@
 import warnings
 from tifffile import imread
 from itertools import (
+    combinations,
     permutations,
 )  # used to generate pairs of channels for colocalization
 
+import cp_measure
 import numpy as np
 import pandas as pd
-from cp_measure.bulk import (
-    get_core_measurements,
-    get_correlation_measurements,
-    get_multimask_measurements,
-)
+from cp_measure.bulk import get_multimask_measurements
+from cp_measure.featurizer import featurize, make_featurizer_config
 
 # contains core measurements like, intensity, shape, texture etc.
 from cp_measure.core import (
@@ -23,63 +22,57 @@ from cp_measure.multimask import (
     measureobjectoverlap,
 )  # contains neighbor, overlap measurements -- more specialized than the bulk ones.
 
+# compiled numba backend for every measurement that has one, numpy for the rest
+cp_measure.set_accelerator("numba")
 
-# low level feature extraction - uses cp_measure.bulk.get_core_measurements() to get all basic measurements like intensity, texture, shape, etc.
-def get_single_object_features(image, mask, prefix=""):
-    """Extract single-object features (Type 1: 1 image + 1 mask), excluding area features.
-
-    Args:
-        image (np.ndarray): Single channel image
-        mask (np.ndarray): Segmentation mask
-        prefix (str): Prefix for feature names
-
-    Returns:
-        dict: Dictionary of extracted features of the form {'label':[measurements,],}
-    """
-    results = {}  # initializing dict of extracted features
-    measurements = get_core_measurements().items()
-    # Extract all core measurements, one failure never dropping the others
-    for name, measure_func in measurements:
-        try:
-            features = measure_func(mask, image)
-        except Exception as e:
-            warnings.warn(f"cp_measure {name} failed on {prefix!r}: {e}")
-            continue
-        # Add prefix to feature names
-        if prefix:
-            features = {f"{prefix}_{k}": v for k, v in features.items()}
-        results.update(features)
-
-    return results
+# feature families in output column order; shape families ignore the image
+CORE_FEATURES = [
+    "radial_distribution",
+    "radial_zernikes",
+    "intensity",
+    "sizeshape",
+    "zernike",
+    "feret",
+    "texture",
+    "granularity",
+]
+SHAPE_FEATURES = ["sizeshape", "zernike", "feret"]
+CORRELATION_FEATURES = ["costes", "pearson", "manders_fold", "rwc"]
 
 
-# low level feature extraction - extracts all colocalization metrics between two channels on a particular mask.
-def get_colocalization_features(image1, image2, mask, prefix=""):
-    """Extract colocalization features (Type 2: 2 images + 1 mask).
+# low level feature extraction - one featurizer call measures one feature family on every channel (pair) of a mask
+def get_family_features(data_phenotype, mask, channel_names, family):
+    """Measure one cp_measure feature family on all channels of one mask.
 
     Args:
-        image1 (np.ndarray): First channel image
-        image2 (np.ndarray): Second channel image
+        data_phenotype (np.ndarray): Multi-channel image data (CHANNELS, HEIGHT, WIDTH)
         mask (np.ndarray): Segmentation mask
-        prefix (str): Prefix for feature names
+        channel_names (list): List of channel names
+        family (str): Feature family from CORE_FEATURES or CORRELATION_FEATURES
 
     Returns:
-        dict: Dictionary of extracted features of the form {'label':[measurements,],}
+        dict: Featurizer columns of the form {'feature__channel[__channel2]': measurements}
     """
-    results = {}  # initializing dict of extracted features
-    measurements = get_correlation_measurements().items()
-    # Extract all correlation measurements, one failure never dropping the others
-    for name, measure_func in measurements:
-        try:
-            features = measure_func(image1, image2, mask)
-        except Exception as e:
-            warnings.warn(f"cp_measure {name} failed on {prefix!r}: {e}")
-            continue
-        if prefix:
-            features = {f"{prefix}_{k}": v for k, v in features.items()}
-        results.update(features)
+    flags = {
+        name if name in CORE_FEATURES else f"correlation_{name}": name == family
+        for name in CORE_FEATURES + CORRELATION_FEATURES
+    }
+    # ordered mode fits Costes in both channel orders, as the permutation loop always has
+    config = make_featurizer_config(
+        list(channel_names), objects=["object"], costes_pair_mode="ordered", **flags
+    )
+    values, columns, _ = featurize(data_phenotype[None], mask[None, None], config)
+    features = dict(zip(columns, values.T))
 
-    return results
+    # Manders and RWC run once per channel pair; the reverse order swaps coefficients _1 and _2
+    for ch1_name, ch2_name in combinations(channel_names, 2):
+        pair, reverse = f"__{ch1_name}__{ch2_name}", f"__{ch2_name}__{ch1_name}"
+        for key in [key for key in features if key.endswith(pair)]:
+            feature = key.removesuffix(pair)
+            if feature + reverse not in features:
+                swapped = feature[:-1] + {"1": "2", "2": "1"}[feature[-1]]
+                features[feature + reverse] = features[swapped + pair]
+    return features
 
 
 # low level feature extraction - extracts all neighbor relationship metrics between two masks
@@ -169,49 +162,69 @@ def extract_phenotype_cp_measure(
     if channel_names is None:
         channel_names = [f"ch{i}" for i in range(data_phenotype.shape[0])]
 
+    # Process each mask type if it contains objects
+    masks = [
+        (mask, mask_name)
+        for mask, mask_name in [
+            (nuclei, "nucleus"),
+            (cells, "cell"),
+            (cytoplasms, "cytoplasm"),
+        ]
+        if mask is not None and np.any(mask > 0)
+    ]
+    correlation_features = CORRELATION_FEATURES if len(channel_names) > 1 else []
+
     all_features = []
 
     try:
-        # 1. Single object features (including area measurements with unutilized but required pixels param)
-        print("Computing single object features...")
-        for channel_idx, channel_name in enumerate(channel_names):
-            channel_data = data_phenotype[channel_idx]
-
-            # Process each mask type if it contains objects
-            for mask, mask_name in [
-                (nuclei, "nucleus"),
-                (cells, "cell"),
-                (cytoplasms, "cytoplasm"),
-            ]:
-                if mask is not None and np.any(mask > 0):
-                    features = get_single_object_features(
-                        channel_data, mask, f"{mask_name}_{channel_name}_"
+        # Measure every feature family once per mask, one failure never dropping the others
+        print("Measuring feature families...")
+        measured = {}
+        for mask, mask_name in masks:
+            for family in CORE_FEATURES + correlation_features:
+                try:
+                    measured[mask_name, family] = get_family_features(
+                        data_phenotype, mask, channel_names, family
                     )
-                    if features:
-                        all_features.append(pd.DataFrame(features))
+                except Exception as e:
+                    warnings.warn(f"cp_measure {family} failed on {mask_name!r}: {e}")
+                    measured[mask_name, family] = {}
+
+        # 1. Single object features (shape families repeated under every channel)
+        print("Computing single object features...")
+        for channel_name in channel_names:
+            for mask, mask_name in masks:
+                prefix = f"{mask_name}_{channel_name}_"
+                features = {}
+                for family in CORE_FEATURES:
+                    suffix = "" if family in SHAPE_FEATURES else f"__{channel_name}"
+                    features.update(
+                        {
+                            f"{prefix}_{key.removesuffix(suffix)}": values
+                            for key, values in measured[mask_name, family].items()
+                            if key.endswith(suffix)
+                        }
+                    )
+                if features:
+                    all_features.append(pd.DataFrame(features))
 
         # 2. Colocalization features
         print("Computing colocalization features...")
-        for (ch1_idx, ch1_name), (ch2_idx, ch2_name) in permutations(
-            enumerate(channel_names), 2
-        ):  # FIX: using permutations instead of combinations
-            ch1_data = data_phenotype[ch1_idx]
-            ch2_data = data_phenotype[ch2_idx]
-
-            for mask, mask_name in [
-                (nuclei, "nucleus"),
-                (cells, "cell"),
-                (cytoplasms, "cytoplasm"),
-            ]:
-                if mask is not None and np.any(mask > 0):
-                    features = get_colocalization_features(
-                        ch1_data,
-                        ch2_data,
-                        mask,
-                        f"{mask_name}_{ch1_name}_{ch2_name}_coloc_",
+        for ch1_name, ch2_name in permutations(channel_names, 2):
+            suffix = f"__{ch1_name}__{ch2_name}"
+            for mask, mask_name in masks:
+                prefix = f"{mask_name}_{ch1_name}_{ch2_name}_coloc_"
+                features = {}
+                for family in correlation_features:
+                    features.update(
+                        {
+                            f"{prefix}_{key.removesuffix(suffix)}": values
+                            for key, values in measured[mask_name, family].items()
+                            if key.endswith(suffix)
+                        }
                     )
-                    if features:
-                        all_features.append(pd.DataFrame(features))
+                if features:
+                    all_features.append(pd.DataFrame(features))
 
         # 3. Neighbor features
         print("Computing neighbor features...")

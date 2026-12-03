@@ -26,7 +26,8 @@ def phate_leiden_pipeline(
     """Run complete PHATE dimensionality reduction and Leiden clustering pipeline.
 
     mt.tl.phate embeds the feature columns with brieflow's PHATE settings (knn 10, decay 40,
-    automatic t, seed 42), and mt.tl.cluster runs Leiden on the affinity graph it stores.
+    automatic t, seed 42), and mt.tl.cluster runs Leiden on the affinity graph it stores. With
+    10 perturbations or fewer, knn drops to one less than their number, with a warning.
 
     Args:
         aggregated_data (pd.DataFrame): Input data with metadata and feature columns.
@@ -59,9 +60,15 @@ def phate_leiden_pipeline(
         X=aggregated_data[feature_cols].to_numpy(dtype=np.float64),
         obs=pd.DataFrame(index=aggregated_data.index.astype(str)),
     )
+    knn = min(10, adata.n_obs - 1)
+    if knn < 10:
+        print(
+            f"WARNING: {adata.n_obs} perturbations are too few for PHATE knn=10, "
+            f"using knn={knn}"
+        )
     mt.tl.phate(
         adata,
-        knn=10,
+        knn=knn,
         decay=40,
         t=None,
         metric=phate_distance_metric,

@@ -82,7 +82,7 @@ rule build_anndata:
 # Create one dataset per cell class, channel combo and compartment combo
 rule split_datasets:
     input:
-        ancient(AGGREGATE_OUTPUTS["build_anndata"]),
+        AGGREGATE_OUTPUTS["build_anndata"],
     priority: 100
     output:
         AGGREGATE_OUTPUTS_MAPPED["split_datasets"],

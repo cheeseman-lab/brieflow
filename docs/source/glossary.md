@@ -128,7 +128,7 @@ Perturbation score
 TVN
 Typical variation normalization
 Batch correction
-  Normalization that centers and scales the PCA embedding on control cells and then whitens it with CORAL so control variation is equal in every direction. With `TVN_BATCH_CORRECTION` on (the default) it is fit per batch (`BATCH_COLS`, usually plate and well) on that batch's controls, which also corrects batch effects; off, it is fit once on pooled controls.
+  Normalization that centers and scales the PCA embedding on control cells and then whitens it with CORAL so control variation is equal in every direction. It is fit per batch (`BATCH_COLS`, plate and well) on that batch's controls, which also corrects batch effects; a batch with no more control cells than PCA components is centered and scaled on its controls but not whitened, with a warning.
 
 Control key
   The perturbation value that marks control cells, for example `nontargeting` (`CONTROL_KEY`, `aggregate.control_key`). Cluster can override it with `CLUSTER_CONTROL_KEY` (`cluster.control_key`).

@@ -59,7 +59,6 @@ def align_cells(
     metadata_cols: list[str],
     batch_cols: list[str],
     variance_or_ncomp: float | int | None,
-    tvn_batch_correction: bool,
     skip_perturbation_score: bool,
     ps_n_folds: int,
     ps_min_cells: int,
@@ -77,8 +76,6 @@ def align_cells(
         metadata_cols (list[str]): Metadata column names (load_metadata_cols).
         batch_cols (list[str]): Columns joined into the batch_values metadata column.
         variance_or_ncomp (float | int | None): PCA components to keep (fit_pca).
-        tvn_batch_correction (bool): Align each Metadata_Batch's controls onto the pooled
-            controls (TVN with CORAL); False fits one TVN on the pooled controls.
         skip_perturbation_score (bool): Leave perturbation_score and perturbation_auc missing.
         ps_n_folds (int): Cross-validation folds of the perturbation score.
         ps_min_cells (int): Cells a gene needs to be scored, counting only its own cells
@@ -111,12 +108,12 @@ def align_cells(
 
     n_comps = fit_pca(cells, variance_or_ncomp)
     print(f"Kept {n_comps} PCA components of {cells.n_vars} features")
-    batch_key = "Metadata_Batch"
-    if not tvn_batch_correction:
-        batch_key = "Metadata_TVNBatch"
-        cells.obs[batch_key] = "all"
     mt.pp.tvn(
-        cells, batch_key=batch_key, reference="negcon", use_rep="X_pca", epsilon=0.5
+        cells,
+        batch_key="Metadata_Batch",
+        reference="negcon",
+        use_rep="X_pca",
+        epsilon=0.5,
     )
 
     metadata, _ = split_cell_data(

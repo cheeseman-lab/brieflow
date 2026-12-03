@@ -280,9 +280,6 @@ CONTROL_KEY
 BATCH_COLS
   `aggregate.batch_cols` · default `["plate", "well"]`. Metadata columns that define a batch for alignment and TVN. Only the default is supported yet; any other value stops aggregate with an error.
 
-TVN_BATCH_CORRECTION
-  `aggregate.tvn_batch_correction` · default `True`. Fit {term}`TVN` per batch on that batch's controls. Set `False` when batches hold few control cells (it needs roughly ten per principal component per batch) or when only some batches contain controls.
-
 SKIP_PERTURBATION_SCORE
   `aggregate.skip_perturbation_score` · default `False`. Skip {term}`perturbation scoring <Perturbation score>`; `PS_PROBABILITY_THRESHOLD` and `PS_PERCENTILE_THRESHOLD` set which cells it keeps.
 

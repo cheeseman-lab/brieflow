@@ -167,7 +167,6 @@ rule align:
         ps_n_folds=config.get("aggregate", {}).get("ps_n_folds", 10),
         ps_min_cells=config.get("aggregate", {}).get("ps_min_cells", 50),
         control_name_col=config.get("aggregate", {}).get("control_name_col"),
-        tvn_batch_correction=config.get("aggregate", {}).get("tvn_batch_correction", True),
     script:
         "../scripts/aggregate/align.py"
 

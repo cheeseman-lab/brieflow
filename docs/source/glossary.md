@@ -120,7 +120,7 @@ SPLIT_COL
   Per-well annotations are a TSV (`WELL_ANNOTATIONS_FP`) with columns `plate`, `well` and one column per experimental variable, joined onto every cell in aggregate; wells missing from it are left out. `SPLIT_COL` names the column whose values define the cell classes: `class` (the classifier output, the default) or an annotation column.
 
 Aggregate
-  The module that turns merged single cells into per-perturbation profiles: filtering, missing-value handling, perturbation scoring, PCA and TVN alignment, then a median or mean per construct and per gene, plus optional bootstrap statistics.
+  The module that turns merged single cells into per-perturbation profiles: filtering and dropping missing values, scaling each well on its controls and imputing the values still missing, perturbation scoring, PCA and TVN alignment, then a median or mean per construct and per gene, plus optional bootstrap statistics.
 
 Perturbation score
   A per-cell score of how strongly a cell shows its perturbation's phenotype, from a cross-validated logistic regression separating that perturbation's cells from controls on its top differential features, which are selected inside each fold. Aggregate can keep only cells above a probability or percentile threshold, and the regression's AUC per perturbation (`perturbation_auc`) lets cluster drop weak perturbations with `PERTURBATION_AUC_THRESHOLD`.

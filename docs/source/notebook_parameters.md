@@ -262,6 +262,12 @@ SECOND_OBJ_AGG_STRATEGY
 FILTER_QUERIES
   `aggregate.filter_queries` · default `None`. pandas query strings that cells must pass, for example `["mapped_single_gene == True"]`.
 
+DROP_COLS_THRESHOLD, DROP_ROWS_THRESHOLD, IMPUTE
+  `aggregate.drop_cols_threshold`, `aggregate.drop_rows_threshold`, `aggregate.impute` · defaults `0.1`, `0.01`, `True`. A feature missing in at least `DROP_COLS_THRESHOLD` of a combo's cells, pooled over its wells, is dropped, then a cell missing at least `DROP_ROWS_THRESHOLD` of the features left. With `IMPUTE` the remaining missing values are filled after each well is scaled on its controls (`FEATURE_NORMALIZATION`), from the nearest cells of the whole combo; without it every cell with a missing value is dropped. All of these drops happen before wells with fewer than two control cells are dropped. A feature with no scale on a well's controls (no spread, or missing in all of them) is left missing in that well and is not imputed. The single-cell object keeps the raw values, missing values included.
+
+FEATURE_NORMALIZATION
+  `aggregate.feature_normalization` · default `"mad"` (`"standard"` when the key is missing from the config). How each well is scaled on its controls before imputation, for the feature tables and for align: `"standard"` (mean and standard deviation) or `"mad"` (median and MAD).
+
 PERTURBATION_NAME_COL
   `aggregate.perturbation_name_col` · default `"gene_symbol_0"`. Column that names each cell's {term}`perturbation <Perturbation>` and that profiles are aggregated on.
 

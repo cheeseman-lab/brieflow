@@ -144,7 +144,6 @@ rule generate_feature_table:
         batch_cols=config.get("aggregate", {}).get("batch_cols", ["plate", "well"]),
         feature_normalization=config.get("aggregate", {}).get("feature_normalization", "standard"),
         pseudogene_patterns=config.get("aggregate", {}).get("pseudogene_patterns", None),
-        drop_cols_threshold=config.get("aggregate", {}).get("drop_cols_threshold"),
     script:
         "../scripts/aggregate/generate_feature_table.py"
 
@@ -168,7 +167,7 @@ rule align:
         ps_min_cells=config.get("aggregate", {}).get("ps_min_cells", 50),
         control_name_col=config.get("aggregate", {}).get("control_name_col"),
         tvn_batch_correction=config.get("aggregate", {}).get("tvn_batch_correction", True),
-        drop_cols_threshold=config.get("aggregate", {}).get("drop_cols_threshold"),
+        feature_normalization=config.get("aggregate", {}).get("feature_normalization", "standard"),
     script:
         "../scripts/aggregate/align.py"
 
@@ -340,7 +339,7 @@ rule bootstrap:
 
 rule format_singlecell_anndata:
     input:
-        # Read raw filtered objects (pre-normalization) so X holds raw features.
+        # Read raw filtered objects (pre-normalization, not imputed) so X holds raw features.
         # Stage-position + global pixel columns are already attached upstream in final_merge.
         filtered_paths=lambda wildcards: output_to_input(
             AGGREGATE_OUTPUTS_MAPPED["filter"],

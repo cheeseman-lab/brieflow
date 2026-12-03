@@ -4,6 +4,7 @@ import mantispy as mt
 
 from lib.aggregate.align import align_cells
 from lib.aggregate.cell_data_utils import load_metadata_cols
+from lib.aggregate.feature_table import scale_cells
 
 # 1.5.2 drew the perturbation score's folds over cells, which mantispy warns about
 warnings.filterwarnings(
@@ -31,9 +32,13 @@ if filtered.n_obs == 0:
     mt.io.write(filtered, snakemake.output[0])
     exit(0)
 
+# Scale on each well's controls and impute, as the feature table does
 print(f"Number of rows across all wells: {filtered.n_obs}")
+scaled = scale_cells(filtered, snakemake.params.feature_normalization)
+del filtered
+
 aligned = align_cells(
-    filtered,
+    scaled,
     perturbation_name_col=pert_col,
     perturbation_id_col=snakemake.params.perturbation_id_col,
     control_key=snakemake.params.control_key,
@@ -46,9 +51,8 @@ aligned = align_cells(
     skip_perturbation_score=snakemake.params.skip_perturbation_score,
     ps_n_folds=snakemake.params.ps_n_folds,
     ps_min_cells=snakemake.params.ps_min_cells,
-    drop_cols_threshold=snakemake.params.get("drop_cols_threshold"),
 )
-del filtered
+del scaled
 
 # Save the aligned cells, the TVN components in X and obsm["X_tvn"]
 mt.io.write(aligned, snakemake.output[0])

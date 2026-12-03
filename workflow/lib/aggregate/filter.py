@@ -2,12 +2,12 @@
 
 Available filters:
 - filter_tables: Apply query_filter and perturbation_filter, then order the cells by well
-- filter_by_well: Drop missing values, then impute and drop intensity outliers with mantispy within each well
+- filter_by_well: Drop features and cells with missing values, then intensity outliers with mantispy within each well
 - drop_wells_without_controls: Drop the wells with fewer than two control cells
 - query_filter: Apply pandas query strings to filter cells
 - perturbation_filter: Remove cells without perturbation assignments
 - harmonize_pool_schema: Compute a consistent feature-column set for a pool of per-well parquets
-- harmonize_cell_data: A filtered object's metadata, X and the same column set, with pool-level NaN columns dropped
+- harmonize_cell_data: A filtered object's metadata, X and its feature columns
 """
 
 import anndata as ad
@@ -74,8 +74,10 @@ def filter_by_well(
     channel_names: list[str],
     contamination: float,
 ) -> ad.AnnData:
-    """Drop features and cells with missing values, then impute the rest and drop intensity outliers within each plate and well.
+    """Drop features and cells with missing values, then intensity outliers within each plate and well.
 
+    Every drop for missing values happens here, before drop_wells_without_controls counts each
+    well's controls; the values left are imputed after scaling (feature_table.scale_cells).
     Stops when no cells are left, as brieflow 1.5.2 wrote an empty well's file.
 
     Args:
@@ -84,17 +86,17 @@ def filter_by_well(
             the cells, pooled over every well, is dropped. None keeps every feature.
         drop_rows_threshold (float | None): A cell missing at least this fraction of the
             features left is dropped. None keeps every cell.
-        impute (bool): Fill the remaining missing values with mt.pp.impute's KNN, from the
-            cells of the same well.
+        impute (bool): Keep the cells with missing values left, for scale_cells to impute;
+            False drops them.
         channel_names (list[str]): Channels whose "_<channel>_mean" features mt.pp.outliers
             scores.
         contamination (float): Fraction of each well's cells mt.pp.outliers flags and filter
             drops; 0 skips the outlier filter.
 
     Returns:
-        ad.AnnData: The cells kept, in input order, with the features kept. var gains
-            "intensity_mean" and, with impute, "n_imputed"; obs gains "qc_outlier",
-            "qc_outlier_score" and "qc_fail" unless the outlier filter is skipped.
+        ad.AnnData: The cells kept, in input order, with the features kept and their missing
+            values. var gains "intensity_mean"; obs gains "qc_outlier", "qc_outlier_score" and
+            "qc_fail" unless the outlier filter is skipped.
     """
     if adata.n_obs == 0:
         print("WARNING: No cells to filter")
@@ -107,23 +109,29 @@ def filter_by_well(
             keep_features = missing.mean(axis=0) < drop_cols_threshold
             print(
                 f"Dropping {int((~keep_features).sum())} features missing in "
-                f"≥{drop_cols_threshold * 100}% of the cells"
+                f"≥{drop_cols_threshold * 100}% of the cells; their missing values per well: "
+                f"{_per_well(adata, missing[:, ~keep_features].sum(axis=1))}"
             )
+        missing = missing[:, keep_features]
         keep_cells = np.ones(adata.n_obs, dtype=bool)
         if drop_rows_threshold is not None:
-            keep_cells = missing[:, keep_features].mean(axis=1) < drop_rows_threshold
+            keep_cells = missing.mean(axis=1) < drop_rows_threshold
             print(
                 f"Dropped {int((~keep_cells).sum())} cells with "
-                f"≥{drop_rows_threshold * 100}% missing values"
+                f"≥{drop_rows_threshold * 100}% missing values: {_per_well(adata, ~keep_cells)}"
             )
+        if not impute:
+            unimputed = keep_cells & missing.any(axis=1)
+            print(
+                f"Dropped {int(unimputed.sum())} cells with a missing value, as impute is "
+                f"off: {_per_well(adata, unimputed)}"
+            )
+            keep_cells &= ~unimputed
         adata = adata[keep_cells, keep_features].copy()
         if adata.n_obs == 0:
             print("WARNING: No cells after the missing-value filter")
             return adata
     del missing
-
-    if impute:
-        mt.pp.impute(adata, method="knn", n_neighbors=5, by=WELL_COLS)
 
     adata.var["intensity_mean"] = adata.var_names.str.endswith(
         tuple(f"_{channel}_mean" for channel in channel_names)
@@ -138,8 +146,11 @@ def filter_by_well(
         key="intensity_mean",
         by=WELL_COLS,
     )
-    print(f"Dropping {int(adata.obs['qc_outlier'].sum())} intensity outliers")
-    return adata[~adata.obs["qc_outlier"].to_numpy()].copy()
+    outlier = adata.obs["qc_outlier"].to_numpy()
+    print(
+        f"Dropping {int(outlier.sum())} intensity outliers: {_per_well(adata, outlier)}"
+    )
+    return adata[~outlier].copy()
 
 
 def drop_wells_without_controls(adata: ad.AnnData, min_controls: int = 2) -> ad.AnnData:
@@ -156,12 +167,9 @@ def drop_wells_without_controls(adata: ad.AnnData, min_controls: int = 2) -> ad.
     Raises:
         ValueError: If every well of a non-empty adata is dropped.
     """
-    obs = adata.obs
-    wells = (
-        obs["Metadata_Plate"].astype(str) + "_" + obs["Metadata_Well"].astype(str)
-    ).to_numpy()
+    wells = well_names(adata)
     controls = (
-        pd.Series((obs["Metadata_Control_Type"] == "negcon").to_numpy())
+        pd.Series((adata.obs["Metadata_Control_Type"] == "negcon").to_numpy())
         .groupby(wells, sort=False)
         .sum()
     )
@@ -184,7 +192,6 @@ def drop_wells_without_controls(adata: ad.AnnData, min_controls: int = 2) -> ad.
 def harmonize_cell_data(
     adata: ad.AnnData,
     metadata_cols: list[str],
-    drop_cols_threshold: float | None = None,
 ) -> tuple[pd.DataFrame, np.ndarray, list[str], list[str]]:
     """Split a filtered object into its metadata and the feature columns every cell is scored on.
 
@@ -193,16 +200,12 @@ def harmonize_cell_data(
     Args:
         adata (ad.AnnData): Cells written by filter.
         metadata_cols (list[str]): canonical metadata column names.
-        drop_cols_threshold (float | None): A feature missing in at least this fraction of
-            the cells, pooled over every well, is dropped, as in filter_by_well. None
-            disables this step.
 
     Returns:
         tuple: (metadata, X, kept_metadata_cols, feature_cols).
             metadata: to_metadata's table of adata.
             X: adata.X as an array.
-            kept_metadata_cols, feature_cols: the columns harmonize_pool_schema would keep,
-            less the features at or above drop_cols_threshold.
+            kept_metadata_cols, feature_cols: the columns harmonize_pool_schema would keep.
 
     Raises:
         ValueError: If a metadata column of adata is not in metadata_cols.
@@ -215,23 +218,6 @@ def harmonize_cell_data(
     unlisted = [col for col in feature_cols if col not in adata.var_names]
     if unlisted:
         raise ValueError(f"Metadata columns missing from metadata_cols_fp: {unlisted}")
-
-    if drop_cols_threshold is not None and feature_cols and adata.n_obs > 0:
-        nulls = np.isnan(X).sum(axis=0)[adata.var_names.get_indexer(feature_cols)]
-        threshold_dropped = [
-            col
-            for col, null_count in zip(feature_cols, nulls, strict=True)
-            if null_count / adata.n_obs >= drop_cols_threshold
-        ]
-        if threshold_dropped:
-            print(
-                f"[pool] dropping {len(threshold_dropped)} column(s) with pool-level "
-                f"NaN proportion >= {drop_cols_threshold * 100:.1f}%: "
-                f"{', '.join(threshold_dropped[:10])}"
-                f"{', ...' if len(threshold_dropped) > 10 else ''}"
-            )
-            feature_cols = [c for c in feature_cols if c not in threshold_dropped]
-
     return metadata, X, kept_metadata_cols, feature_cols
 
 
@@ -363,3 +349,19 @@ def _pool_columns(columns, metadata_cols):
     kept_metadata_cols = kept_metadata_cols + reserved_metadata_cols
     kept_feature_cols = sorted(c for c in columns if c not in set(kept_metadata_cols))
     return kept_metadata_cols, kept_feature_cols
+
+
+def well_names(adata: ad.AnnData) -> np.ndarray:
+    """Each cell's "<plate>_<well>"."""
+    obs = adata.obs
+    return (
+        obs["Metadata_Plate"].astype(str) + "_" + obs["Metadata_Well"].astype(str)
+    ).to_numpy()
+
+
+def _per_well(adata: ad.AnnData, counts: np.ndarray) -> str:
+    """A per-cell count or mask summed within each well, as "<plate>_<well> <sum>, ..."."""
+    sums = pd.Series(np.asarray(counts, dtype=np.int64)).groupby(
+        well_names(adata), sort=False
+    )
+    return ", ".join(f"{well} {total}" for well, total in sums.sum().items())

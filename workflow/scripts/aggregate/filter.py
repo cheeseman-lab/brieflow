@@ -47,7 +47,8 @@ filtered = to_anndata(
 )
 del metadata, features
 
-# Missing values, KNN imputation and intensity outliers with mantispy, within each plate/well
+# Drop missing values over the combo, then intensity outliers within each plate/well; imputation
+# follows scaling in the feature table and align
 filtered = filter_by_well(
     filtered,
     drop_cols_threshold=snakemake.params.drop_cols_threshold,

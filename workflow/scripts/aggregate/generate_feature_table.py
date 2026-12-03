@@ -3,7 +3,7 @@ import pandas as pd
 
 from lib.aggregate.cell_data_utils import load_metadata_cols
 from lib.aggregate.bootstrap import create_pseudogene_groups
-from lib.aggregate.feature_table import build_feature_table
+from lib.aggregate.feature_table import build_feature_table, scale_cells
 
 # Validate required params
 for _param_name in ["perturbation_name_col", "control_key", "metadata_cols_fp"]:
@@ -44,10 +44,13 @@ if filtered.n_obs == 0:
     pd.DataFrame().to_csv(snakemake.output[2], sep="\t", index=False)
     exit(0)
 
-# Scale on each well's controls, then take construct medians and gene medians of those
+# Scale on each well's controls and impute, as align does
+scaled = scale_cells(filtered, snakemake.params.feature_normalization)
+del filtered
+
+# Construct medians and gene medians of the scaled cells
 features_cells, construct_table, final_gene_table = build_feature_table(
-    filtered,
-    snakemake.params.feature_normalization,
+    scaled,
     perturbation_name_col=pert_col,
     perturbation_id_col=snakemake.params.perturbation_id_col,
     control_key=control_key,
@@ -55,9 +58,8 @@ features_cells, construct_table, final_gene_table = build_feature_table(
         snakemake.params.metadata_cols_fp, snakemake.params.use_classifier
     ),
     batch_cols=batch_cols,
-    drop_cols_threshold=snakemake.params.get("drop_cols_threshold"),
 )
-del filtered
+del scaled
 mt.io.write(features_cells, snakemake.output[0])
 feature_cols = list(features_cells.var_names)
 del features_cells

@@ -32,12 +32,12 @@ def align_cells(
     skip_perturbation_score: bool,
     ps_n_folds: int,
     ps_min_cells: int,
-    drop_cols_threshold: float | None = None,
 ) -> ad.AnnData:
     """Score, scale, reduce and align the filtered cells, in the order of brieflow 1.5.2's align.
 
     Args:
-        adata (ad.AnnData): Cells written by filter, with at least one row.
+        adata (ad.AnnData): The filtered cells scaled and imputed by scale_cells, with at
+            least one row; a feature is either NaN in every cell of a well or in none.
         perturbation_name_col (str): Column naming the perturbed gene.
         perturbation_id_col (str | None): Column naming the construct; when set, controls are
             renamed "<name>_<id>" in the metadata.
@@ -51,27 +51,19 @@ def align_cells(
         ps_n_folds (int): Cross-validation folds of the perturbation score.
         ps_min_cells (int): Cells a gene needs to be scored, counting only its own cells
             (1.5.2 also counted its control sample).
-        drop_cols_threshold (float | None): Pool-level NaN fraction at or above which a
-            feature is dropped (harmonize_cell_data).
 
     Returns:
-        ad.AnnData: The cells without a missing feature value, in adata's order. X and
-            obsm["X_tvn"] hold the TVN components PC_0 ... PC_n and obsm["X_pca"] the PCA
-            components. obs holds 1.5.2's aligned metadata (float32 floats, perturbation_score,
+        ad.AnnData: Every cell of adata, in its order. X and obsm["X_tvn"] hold the TVN
+            components PC_0 ... PC_n and obsm["X_pca"] the PCA components. obs holds 1.5.2's aligned metadata (float32 floats, perturbation_score,
             perturbation_auc, batch_values, controls renamed) and adata's other columns.
             uns["pca"] holds the PCA variance, uns["mantispy"] the mantispy records.
     """
-    metadata, X, kept_metadata_cols, feature_cols = harmonize_cell_data(
-        adata, metadata_cols, drop_cols_threshold=drop_cols_threshold
+    metadata, _, kept_metadata_cols, feature_cols = harmonize_cell_data(
+        adata, metadata_cols
     )
-    rows = np.flatnonzero(
-        ~np.isnan(X)[:, adata.var_names.get_indexer(feature_cols)].any(axis=1)
-    )
-    if len(rows) < adata.n_obs:
-        print(f"[pool] dropped {adata.n_obs - len(rows)} rows with residual NaN")
-    cells = adata[rows, feature_cols].copy()
+    cells = adata[:, feature_cols].copy()
 
-    table = metadata.iloc[rows][kept_metadata_cols].reset_index(drop=True)
+    table = metadata[kept_metadata_cols].reset_index(drop=True)
     for col in SCORE_COLS:
         table[col] = np.nan
     if not skip_perturbation_score:
@@ -108,7 +100,7 @@ def align_cells(
     embedding = cells.obsm["X_tvn"]
     aligned = from_tables(
         adata,
-        rows,
+        np.arange(adata.n_obs),
         metadata,
         pd.DataFrame(embedding, columns=[f"PC_{j}" for j in range(embedding.shape[1])]),
         rep="X_tvn",
@@ -128,8 +120,8 @@ def perturbation_scores(cells: ad.AnnData, n_folds: int, min_cells: int) -> np.n
     the features that have no spread among some well's controls.
 
     Args:
-        cells (ad.AnnData): Cells without missing values, with Metadata_Gene,
-            Metadata_Control_Type and the well columns. The per-gene table is added to
+        cells (ad.AnnData): scale_cells' cells, with Metadata_Gene, Metadata_Control_Type
+            and the well columns. The per-gene table is added to
             uns["mantispy"]["perturbation_score"].
         n_folds (int): Cross-validation folds.
         min_cells (int): Cells a gene needs to be scored; fewer leaves it unscored.

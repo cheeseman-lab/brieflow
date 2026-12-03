@@ -2,7 +2,11 @@ import mantispy as mt
 
 from lib.aggregate.anndata_io import to_anndata, to_cell_data
 from lib.aggregate.cell_data_utils import load_metadata_cols, split_cell_data
-from lib.aggregate.filter import filter_by_well, filter_tables
+from lib.aggregate.filter import (
+    drop_wells_without_controls,
+    filter_by_well,
+    filter_tables,
+)
 
 # Validate required params
 for _param_name in [
@@ -52,6 +56,9 @@ filtered = filter_by_well(
     channel_names=snakemake.params.channel_names,
     contamination=snakemake.params.contamination,
 )
+
+# Every step downstream reads these cells, so a well dropped here is dropped everywhere
+filtered = drop_wells_without_controls(filtered)
 
 # Save filtered data
 print(f"Filtered object: {filtered.n_obs} cells x {filtered.n_vars} features")

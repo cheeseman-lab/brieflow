@@ -2,7 +2,6 @@
 
 Available functions:
 - build_feature_table: Normalize the filtered cells with mantispy and aggregate them to constructs and genes
-- missing_control_wells: List the wells that hold no control cells
 - profile_table: Write aggregated profiles as brieflow's construct or gene table
 """
 
@@ -32,7 +31,8 @@ def build_feature_table(
     """Scale the filtered cells on each well's controls, then take construct and gene medians.
 
     Args:
-        adata (ad.AnnData): Cells written by filter, with at least one row.
+        adata (ad.AnnData): Cells written by filter, with at least one row and at least two
+            control cells in every well.
         method (str): feature_normalization, "standard" (mt.pp.normalize "standardize") or
             "mad" ("mad_robustize").
         perturbation_name_col (str): Column naming the perturbed gene.
@@ -89,9 +89,6 @@ def build_feature_table(
     del features
     cells.obs["Metadata_Label"] = metadata[perturbation_name_col].to_numpy()
 
-    empty = missing_control_wells(cells)
-    if empty:
-        raise ValueError(f"No control cells in {', '.join(empty)}")
     # epsilon 0 as in 1.5.2; the default 1e-18 rescales features with a MAD that small
     mt.pp.normalize(
         cells,
@@ -128,23 +125,6 @@ def build_feature_table(
         profile_table(constructs, construct_names, construct_order),
         profile_table(genes, {"Metadata_Label": perturbation_name_col}, gene_order),
     )
-
-
-def missing_control_wells(adata: ad.AnnData) -> list[str]:
-    """List the wells of adata without a negcon cell, as "<plate>_<well>".
-
-    Args:
-        adata (ad.AnnData): Cells with Metadata_Plate, Metadata_Well and Metadata_Control_Type.
-
-    Returns:
-        list[str]: The wells without controls, in order of their first cell.
-    """
-    obs = adata.obs
-    wells = (
-        obs["Metadata_Plate"].astype(str) + "_" + obs["Metadata_Well"].astype(str)
-    ).to_numpy()
-    controls = set(wells[(obs["Metadata_Control_Type"] == "negcon").to_numpy()])
-    return [well for well in pd.unique(wells) if well not in controls]
 
 
 def _first_seen(

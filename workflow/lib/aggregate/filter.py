@@ -3,6 +3,7 @@
 Available filters:
 - filter_tables: Apply query_filter and perturbation_filter, then order the cells by well
 - filter_by_well: Drop missing values, impute and drop intensity outliers with mantispy, within each well
+- drop_wells_without_controls: Drop the wells with fewer than two control cells
 - query_filter: Apply pandas query strings to filter cells
 - perturbation_filter: Remove cells without perturbation assignments
 - harmonize_pool_schema: Compute a consistent feature-column set for a pool of per-well parquets
@@ -144,6 +145,45 @@ def filter_by_well(
     )
     print(f"Dropping {int(adata.obs['qc_outlier'].sum())} intensity outliers")
     return adata[~adata.obs["qc_outlier"].to_numpy()].copy()
+
+
+def drop_wells_without_controls(adata: ad.AnnData, min_controls: int = 2) -> ad.AnnData:
+    """Drop the wells with fewer than min_controls control cells, which cannot be scaled or aligned on their controls.
+
+    Args:
+        adata (ad.AnnData): Cells with Metadata_Plate, Metadata_Well and Metadata_Control_Type.
+        min_controls (int): Control cells a well needs to be kept.
+
+    Returns:
+        ad.AnnData: The cells of the wells kept, in input order; adata itself when no well is
+            dropped.
+
+    Raises:
+        ValueError: If every well of a non-empty adata is dropped.
+    """
+    obs = adata.obs
+    wells = (
+        obs["Metadata_Plate"].astype(str) + "_" + obs["Metadata_Well"].astype(str)
+    ).to_numpy()
+    controls = (
+        pd.Series((obs["Metadata_Control_Type"] == "negcon").to_numpy())
+        .groupby(wells, sort=False)
+        .sum()
+    )
+    dropped = controls[controls < min_controls]
+    if dropped.empty:
+        return adata
+    listing = ", ".join(f"{well} ({count})" for well, count in dropped.items())
+    if len(dropped) == len(controls):
+        raise ValueError(
+            f"Every well has fewer than {min_controls} control cells: {listing}"
+        )
+    for well, count in dropped.items():
+        print(
+            f"WARNING: Dropping well {well}: {count} control cell(s), "
+            f"fewer than the {min_controls} scaling and alignment need"
+        )
+    return adata[~np.isin(wells, dropped.index)].copy()
 
 
 def harmonize_cell_data(

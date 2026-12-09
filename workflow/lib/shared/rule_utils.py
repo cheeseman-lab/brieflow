@@ -280,8 +280,9 @@ def get_montage_inputs(
     # Extract the gene_sgrna parts and make output paths for each channel
     output_files = []
     for montage_data_file in montage_data_files:
-        # parse gene, sgrna from filename
-        match = re.match(r".*G-(.+?)_SG-(.+?)__montage_data.*", montage_data_file.name)
+        # parse gene, sgrna from filename: anchored at the "G-" prefix, gene up to the last "_SG-"
+        # (sgRNA sequences never contain "_SG-"), so any gene symbol round-trips (e.g. IFNG-AS1)
+        match = re.match(r"G-(.+)_SG-(.+?)__montage_data", montage_data_file.name)
         gene = match.group(1)
         sgrna = match.group(2)
 

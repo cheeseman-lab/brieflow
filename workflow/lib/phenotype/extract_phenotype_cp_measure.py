@@ -1,7 +1,6 @@
 """Core functionality for CellProfiler feature extraction using cp_measure package."""
 
 import warnings
-from tifffile import imread
 from itertools import (
     combinations,
     permutations,
@@ -12,15 +11,6 @@ import numpy as np
 import pandas as pd
 from cp_measure.bulk import get_multimask_measurements
 from cp_measure.featurizer import featurize, make_featurizer_config
-
-# contains core measurements like, intensity, shape, texture etc.
-from cp_measure.core import (
-    measurecolocalization,
-)  # contains colocalization measurements -- more specialized than the bulk ones.
-from cp_measure.multimask import (
-    measureobjectneighbors,
-    measureobjectoverlap,
-)  # contains neighbor, overlap measurements -- more specialized than the bulk ones.
 
 # compiled numba backend for every measurement that has one, numpy for the rest
 cp_measure.set_accelerator("numba")
@@ -59,7 +49,12 @@ def get_family_features(data_phenotype, mask, channel_names, family):
     }
     # ordered mode fits Costes in both channel orders, as the permutation loop always has
     config = make_featurizer_config(
-        list(channel_names), objects=["object"], costes_pair_mode="ordered", **flags
+        list(channel_names),
+        objects=["object"],
+        costes_pair_mode="ordered",
+        correlation_overlap=False,
+        radial_distribution_params={"include_bin_number": False},
+        **flags,
     )
     values, columns, _ = featurize(data_phenotype[None], mask[None, None], config)
     features = dict(zip(columns, values.T))

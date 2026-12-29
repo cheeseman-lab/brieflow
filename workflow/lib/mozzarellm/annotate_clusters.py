@@ -35,11 +35,6 @@ RUN_DIR_PREFIX = "run_"
 
 DEFAULT_ORGANISM_ID = 9606
 
-MOZZARELLM_IMPORT_HINT = (
-    "mozzarellm is not installed; install it with "
-    'python -m pip install "brieflow[mozzarellm]"'
-)
-
 PROVIDER_KEY_ENV = {
     "claude": "ANTHROPIC_API_KEY",
     "gpt": "OPENAI_API_KEY",
@@ -144,18 +139,15 @@ def run_mozzarellm(
     Returns:
         dict: The ``analyze_screen`` result, with ``run_dir`` set to the run directory.
     """
-    try:
-        from mozzarellm.clients.affinage_api_client import AffinageClient
-        from mozzarellm.clients.llm_api_clients import create_client
-        from mozzarellm.clients.sqlite_cache import default_cache_dir
-        from mozzarellm.clients.uniprot_api_client import UniProtClient
-        from mozzarellm.pipeline.screen_analysis import (
-            analyze_screen,
-            prepare_screen_bundles,
-        )
-        from mozzarellm.utils.llm_analysis_utils import process_cluster_response
-    except ImportError as e:
-        raise ImportError(MOZZARELLM_IMPORT_HINT) from e
+    from mozzarellm.clients.affinage_api_client import AffinageClient
+    from mozzarellm.clients.llm_api_clients import create_client
+    from mozzarellm.clients.sqlite_cache import default_cache_dir
+    from mozzarellm.clients.uniprot_api_client import UniProtClient
+    from mozzarellm.pipeline.screen_analysis import (
+        analyze_screen,
+        prepare_screen_bundles,
+    )
+    from mozzarellm.utils.llm_analysis_utils import process_cluster_response
 
     screen_name = screen_name or _screen_name(cluster_dir)
     if run_name:

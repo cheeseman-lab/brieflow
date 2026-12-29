@@ -31,19 +31,23 @@ def parse_feature_metadata(
         feature_type, compartment, channel.
     """
     compartments = {"nucleus", "cell", "cytoplasm"}
+    channels_by_len = sorted(channel_names, key=len, reverse=True)
     rows = []
     for fid in feature_cols:
-        parts = fid.split("_")
+        parts = fid.split("_", 1)
         comp = parts[0] if parts[0] in compartments else None
         channel = None
 
         if comp and len(parts) > 1:
-            if parts[1] in channel_names:
-                channel = parts[1]
+            rest = parts[1]
+            for ch in channels_by_len:
+                if rest == ch or rest.startswith(ch + "_"):
+                    channel = ch
+                    break
 
         if comp and channel:
             ftype = "intensity"
-        elif comp and len(parts) > 1 and parts[1] == "correlation":
+        elif comp and len(parts) > 1 and parts[1].startswith("correlation_"):
             ftype = "correlation"
         elif comp:
             ftype = "shape"

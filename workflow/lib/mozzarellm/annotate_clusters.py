@@ -34,8 +34,8 @@ RUN_DIR_PREFIX = "run_"
 DEFAULT_ORGANISM_ID = 9606
 
 MOZZARELLM_IMPORT_HINT = (
-    "mozzarellm is not installed; install it with "
-    'python -m pip install "brieflow[mozzarellm]"'
+    "mozzarellm is not installed; install brieflow dependencies with "
+    "uv pip install -r pyproject.toml"
 )
 
 PROVIDER_KEY_ENV = {

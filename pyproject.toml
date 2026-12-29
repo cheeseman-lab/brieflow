@@ -61,13 +61,12 @@ dependencies = [
   "fsspec==2026.6.0",
   "iohub==0.3.0",
   "marimo==0.25.0",
-]
-
-[project.optional-dependencies]
-mozzarellm = [
   "mozzarellm @ git+https://github.com/cheeseman-lab/mozzarellm.git@v0.3.0",
   "python-dotenv==1.2.3",
 ]
+
+[project.optional-dependencies]
+mozzarellm = []
 
 
 [tool.setuptools]

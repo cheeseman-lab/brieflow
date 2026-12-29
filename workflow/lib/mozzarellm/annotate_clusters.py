@@ -12,9 +12,11 @@ the run reasons from is written before the stage by
 import json
 import os
 import re
+import shutil
 from datetime import datetime
 from inspect import signature
 from pathlib import Path
+from types import SimpleNamespace
 
 import anndata as ad
 import numpy as np
@@ -71,6 +73,7 @@ def run_mozzarellm(
     resume=False,
     dry_run=False,
     cache_dir=None,
+    control_prefix=None,
 ):
     """Annotate a resolution's clusters with mozzarellm and write the run outputs.
 
@@ -132,6 +135,11 @@ def run_mozzarellm(
             and UniProt annotation caches. Defaults to None
             (``<cluster root>/mozzarellm_cache``, shared by every clustering of
             the screen).
+        control_prefix (str | list[str] | tuple[str, ...], optional): Gene-symbol
+            prefix or prefixes treated as non-targeting controls instead of being
+            queried in UniProt. Defaults to None (derived from
+            ``screen_context["controls"]["negative_controls"]``, falling back to
+            mozzarellm's default ``"nontargeting_"``).
 
     Returns:
         dict: The ``analyze_screen`` result, with ``run_dir`` set to the run directory.
@@ -139,11 +147,13 @@ def run_mozzarellm(
     try:
         from mozzarellm.clients.affinage_api_client import AffinageClient
         from mozzarellm.clients.llm_api_clients import create_client
+        from mozzarellm.clients.sqlite_cache import default_cache_dir
         from mozzarellm.clients.uniprot_api_client import UniProtClient
         from mozzarellm.pipeline.screen_analysis import (
             analyze_screen,
             prepare_screen_bundles,
         )
+        from mozzarellm.utils.llm_analysis_utils import process_cluster_response
     except ImportError as e:
         raise ImportError(MOZZARELLM_IMPORT_HINT) from e
 
@@ -173,13 +183,21 @@ def run_mozzarellm(
         json.dumps(screen_context, indent=2), encoding="utf-8"
     )
 
-    # the annotation caches live with the screen, so every clustering and job shares one fetch
+    # the annotation caches live with the screen, seeded from the user cache when empty
     cache_dir = Path(cache_dir) if cache_dir else mozzarellm_cache_dir(cluster_dir)
+    _seed_mozzarellm_cache(cache_dir, Path(default_cache_dir("mozzarellm")))
+    resolved_controls = _resolve_control_prefix(control_prefix, screen_context)
+    print(
+        f"Preparing evidence bundles for {len(cluster_table)} genes across "
+        f"{cluster_table['cluster'].nunique()} clusters...",
+        flush=True,
+    )
     bundles = prepare_screen_bundles(
         screen_name=screen_name,
         cluster_table=cluster_table,
         output_dir=output_dir,
         organism_id=organism_id,
+        control_prefix=resolved_controls,
         source=annotation_source,
         uniprot_client=UniProtClient(cache_path=cache_dir / "uniprot_cache.sqlite3"),
         affinage_client=AffinageClient(cache_path=cache_dir / "affinage_cache.sqlite3"),
@@ -192,12 +210,20 @@ def run_mozzarellm(
         wanted = {str(c) for c in cluster_ids}
         bundles = {k: v for k, v in bundles.items() if str(k) in wanted}
 
-    client_kwargs = {"model": model, "max_tokens": max_tokens}
-    if temperature is not None:
-        client_kwargs["temperature"] = temperature
-    api_key = _api_key_for_model(model)
-    if api_key:
-        client_kwargs["api_key"] = api_key
+    if resume and not dry_run:
+        _drop_unparsable_traces(run_dir, bundles, process_cluster_response)
+
+    # dry_run only reads client.model for pricing, so avoid requiring an API key
+    if dry_run:
+        client = SimpleNamespace(model=model)
+    else:
+        client_kwargs = {"model": model, "max_tokens": max_tokens}
+        if temperature is not None:
+            client_kwargs["temperature"] = temperature
+        api_key = _api_key_for_model(model)
+        if api_key:
+            client_kwargs["api_key"] = api_key
+        client = create_client(**client_kwargs)
 
     analyze_kwargs = {}
     # max_workers is newer than the pinned mozzarellm, so older installs just run serially
@@ -210,7 +236,7 @@ def run_mozzarellm(
     result = analyze_screen(
         screen_name=screen_name,
         cluster_to_bundle_map=bundles,
-        client=create_client(**client_kwargs),
+        client=client,
         run_dir=run_dir,
         screen_context=screen_context,
         mode=mode,
@@ -486,3 +512,107 @@ def _cluster_dir_label(cluster_dir):
     roots = [i for i, part in enumerate(parts[:-2]) if part == "cluster"]
 
     return f"{parts[-2]}_{parts[roots[-1] + 1] if roots else parts[-3]}"
+
+
+def _resolve_control_prefix(control_prefix, screen_context):
+    """Return a str or tuple of control gene-symbol prefixes for mozzarellm."""
+    prefixes = []
+
+    def _add(item):
+        text = str(item).strip()
+        if text and " " not in text and text not in prefixes:
+            prefixes.append(text)
+
+    if isinstance(control_prefix, (list, tuple, set)):
+        for item in control_prefix:
+            _add(item)
+    elif control_prefix:
+        for item in str(control_prefix).split(","):
+            _add(item)
+
+    neg_controls = ((screen_context or {}).get("controls") or {}).get(
+        "negative_controls"
+    )
+    if isinstance(neg_controls, (list, tuple)):
+        for item in neg_controls:
+            _add(item)
+    elif isinstance(neg_controls, str):
+        for item in neg_controls.split(","):
+            _add(item)
+
+    if not prefixes:
+        return "nontargeting_"
+    if len(prefixes) == 1:
+        return prefixes[0]
+    return tuple(prefixes)
+
+
+def _seed_mozzarellm_cache(cache_dir, user_cache_dir):
+    """Copy existing per-user UniProt/Affinage caches into an empty screen cache."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    if not user_cache_dir.exists() or user_cache_dir.resolve() == cache_dir.resolve():
+        return
+    for filename in ("uniprot_cache.sqlite3", "affinage_cache.sqlite3"):
+        src = user_cache_dir / filename
+        dst = cache_dir / filename
+        if src.exists() and not dst.exists():
+            shutil.copy2(src, dst)
+
+
+def _drop_unparsable_traces(run_dir, bundles, parse_response):
+    """Quarantine saved traces whose responses fail to parse so resume re-queries them."""
+    traces_dir = Path(run_dir) / "traces"
+    if not traces_dir.exists():
+        return []
+    failed_dir = Path(run_dir) / "traces_failed"
+    dropped = []
+    for cluster_id, bundle_path in bundles.items():
+        trace_path = traces_dir / f"cluster_{cluster_id}.json"
+        if not trace_path.exists():
+            continue
+        if _trace_is_unparsable(trace_path, bundle_path, parse_response):
+            failed_dir.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(trace_path), str(failed_dir / trace_path.name))
+            dropped.append(str(cluster_id))
+    if dropped:
+        print(
+            f"Quarantined {len(dropped)} unparsable trace(s) for retry: {dropped}",
+            flush=True,
+        )
+    return dropped
+
+
+def _trace_is_unparsable(trace_path, bundle_path, parse_response):
+    """Return True when a saved trace cannot yield a usable parsed cluster result."""
+    try:
+        trace = json.loads(trace_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return True
+    if trace.get("error") or not trace.get("raw_response"):
+        return True
+    parsed = parse_response(trace["raw_response"])
+    if not isinstance(parsed, dict):
+        return True
+    abstained = (
+        "no coherent biological pathway"
+        in str(parsed.get("dominant_process", "")).lower()
+    )
+    if abstained:
+        return False
+    try:
+        bundle = json.loads(Path(bundle_path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    genes = {
+        g.get("gene_symbol")
+        for g in bundle.get("cluster_genes") or []
+        if isinstance(g, dict) and g.get("gene_symbol")
+    }
+    if not genes:
+        return False
+    classified = set(parsed.get("established_genes") or [])
+    for key in ("novel_role_genes", "uncharacterized_genes"):
+        classified |= {
+            g.get("gene") for g in parsed.get(key) or [] if isinstance(g, dict)
+        }
+    return len(classified & genes) == 0

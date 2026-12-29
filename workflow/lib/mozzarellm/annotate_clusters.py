@@ -548,7 +548,14 @@ def _seed_mozzarellm_cache(cache_dir, user_cache_dir):
         src = user_cache_dir / filename
         dst = cache_dir / filename
         if src.exists() and not dst.exists():
-            shutil.copy2(src, dst)
+            # atomic rename prevents parallel jobs from opening a half-copied SQLite DB
+            tmp = cache_dir / f".{filename}.{os.getpid()}.tmp"
+            try:
+                shutil.copy2(src, tmp)
+                os.replace(tmp, dst)
+            finally:
+                if tmp.exists():
+                    tmp.unlink()
 
 
 def _drop_unparsable_traces(run_dir, bundles, parse_response):

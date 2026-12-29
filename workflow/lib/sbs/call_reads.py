@@ -7,6 +7,8 @@ It includes functions for:
 - Read Formatting: Tools to format and normalize sequencing reads.
 """
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -217,7 +219,7 @@ def do_median_call(
             )
             # Apply transformation to all data
             X = dataframe_to_values(df)
-            Y = W.dot(X.reshape(-1, channels).T).T.astype(int)
+            Y = W.dot(X.reshape(-1, channels).T).T
         else:
             # Apply correction to all data
             X = dataframe_to_values(df)
@@ -229,9 +231,7 @@ def do_median_call(
     # Apply correction either by cycle or to the entire dataset
     if correction_by_cycle:
         # Apply correction cycle by cycle
-        Y = np.empty(df_bases.pipe(len), dtype=df_bases.dtypes["intensity"]).reshape(
-            -1, channels
-        )
+        Y = np.empty(df_bases.pipe(len), dtype=float).reshape(-1, channels)
         for cycle, (_, df_cycle) in enumerate(df_bases.groupby("cycle")):
             Y[cycle::cycles, :], _ = correction(
                 df_cycle, channels, correction_quartile, correction_only_in_cells
@@ -272,7 +272,7 @@ def do_percentile_call(
 
         # Then apply to all data
         X = dataframe_to_values(df_bases)
-        Y = W.dot(X.reshape(-1, channels).T).T.astype(int)
+        Y = W.dot(X.reshape(-1, channels).T).T
     else:
         X = dataframe_to_values(df_bases)
         Y, W = transform_percentiles(X.reshape(-1, channels))
@@ -565,6 +565,9 @@ def transform_medians(X, correction_quartile=0):
         arr = []
         for i in range(X.shape[1]):
             max_spots = X[X.argmax(axis=1) == i]
+            if len(max_spots) == 0:
+                arr.append(np.full(X.shape[1], np.nan))
+                continue
             try:
                 arr.append(
                     np.median(
@@ -575,19 +578,28 @@ def transform_medians(X, correction_quartile=0):
                         axis=0,
                     )
                 )
-            except:
+            except Exception:
                 arr.append(np.median(max_spots, axis=0))
-        M = np.array(arr)
+        M = np.array(arr, dtype=float)
         return M
 
     # Compute medians and construct matrix M
     M = get_medians(X, correction_quartile).T
     # Normalize matrix M
-    M = M / M.sum(axis=0)
-    # Compute the inverse of M to obtain the transformation matrix W
-    W = np.linalg.inv(M)
+    col_sums = M.sum(axis=0)
+    M = np.divide(
+        M, col_sums, out=np.full_like(M, np.nan, dtype=float), where=col_sums != 0
+    )
+    # Fall back to identity if M is degenerate (e.g. sparse/blank tile)
+    if not np.isfinite(M).all() or np.linalg.cond(M) > 1e6:
+        warnings.warn(
+            "Degenerate crosstalk matrix in transform_medians; skipping correction."
+        )
+        W = np.eye(M.shape[0])
+    else:
+        W = np.linalg.inv(M)
     # Apply transformation to X
-    Y = W.dot(X.T).T.astype(int)
+    Y = W.dot(X.T).T
     return Y, W
 
 
@@ -607,11 +619,14 @@ def transform_percentiles(X):
 
     def get_percentiles(X):
         arr = []
+        rowsums = np.sum(X, axis=1)[:, np.newaxis]
+        X_rel = np.divide(
+            X, rowsums, out=np.full_like(X, np.nan, dtype=float), where=rowsums != 0
+        )
         for i in range(X.shape[1]):
-            # Calculate relative intensities by dividing by rowsums
-            rowsums = np.sum(X, axis=1)[:, np.newaxis]
-            X_rel = X / rowsums
-
+            if not np.isfinite(X_rel[:, i]).any():
+                arr.append(np.full(X.shape[1], np.nan))
+                continue
             # Find 95th percentile of relative intensities for channel i
             perc = np.nanpercentile(X_rel[:, i], 95)
 
@@ -619,22 +634,35 @@ def transform_percentiles(X):
             high = X[X_rel[:, i] >= perc]
 
             # Take median of those high-intensity spots
-            arr += [np.median(high, axis=0)]
+            arr.append(
+                np.median(high, axis=0)
+                if len(high) > 0
+                else np.full(X.shape[1], np.nan)
+            )
 
-        M = np.array(arr)
+        M = np.array(arr, dtype=float)
         return M
 
     # Get percentile-based matrix
     M = get_percentiles(X).T
 
     # Normalize columns
-    M = M / M.sum(axis=0)
+    col_sums = M.sum(axis=0)
+    M = np.divide(
+        M, col_sums, out=np.full_like(M, np.nan, dtype=float), where=col_sums != 0
+    )
 
-    # Compute inverse to get transformation matrix
-    W = np.linalg.inv(M)
+    # Fall back to identity if M is degenerate (e.g. sparse/blank tile)
+    if not np.isfinite(M).all() or np.linalg.cond(M) > 1e6:
+        warnings.warn(
+            "Degenerate crosstalk matrix in transform_percentiles; skipping correction."
+        )
+        W = np.eye(M.shape[0])
+    else:
+        W = np.linalg.inv(M)
 
     # Apply transformation
-    Y = W.dot(X.T).T.astype(int)
+    Y = W.dot(X.T).T
 
     return Y, W
 
@@ -739,6 +767,14 @@ def normalize_bases(df):
     """
     # Calculate median brightness of each channel
     df_medians = df.groupby("channel").intensity.median()
+
+    # Leave channels with non-positive or missing medians unscaled
+    bad = df_medians.isna() | (df_medians <= 0)
+    if bad.any():
+        warnings.warn(
+            f"Non-positive median in normalize_bases for channels {list(df_medians.index[bad])}; leaving unscaled."
+        )
+        df_medians = df_medians.mask(bad, 1.0)
 
     # Normalize intensity values by dividing by respective channel median
     df_out = df.copy()

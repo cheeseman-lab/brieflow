@@ -65,9 +65,6 @@ dependencies = [
   "python-dotenv==1.2.3",
 ]
 
-[project.optional-dependencies]
-mozzarellm = []
-
 
 [tool.setuptools]
 package-dir = {"" = "workflow"}

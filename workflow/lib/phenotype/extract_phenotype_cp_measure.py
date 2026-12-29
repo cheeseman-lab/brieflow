@@ -27,7 +27,7 @@ CORE_FEATURES = [
     "granularity",
 ]
 SHAPE_FEATURES = ["sizeshape", "zernike", "feret"]
-CORRELATION_FEATURES = ["costes", "pearson", "manders_fold", "rwc"]
+CORRELATION_FEATURES = ["costes", "pearson", "manders_fold", "rwc", "overlap"]
 
 
 # low level feature extraction - one featurizer call measures one feature family on every channel (pair) of a mask
@@ -52,20 +52,23 @@ def get_family_features(data_phenotype, mask, channel_names, family):
         list(channel_names),
         objects=["object"],
         costes_pair_mode="ordered",
-        correlation_overlap=False,
         radial_distribution_params={"include_bin_number": False},
         **flags,
     )
     values, columns, _ = featurize(data_phenotype[None], mask[None, None], config)
     features = dict(zip(columns, values.T))
 
-    # Manders and RWC run once per channel pair; the reverse order swaps coefficients _1 and _2
+    # Manders, RWC, and Overlap run once per pair; reverse order swaps _1/_2 and copies symmetric keys
     for ch1_name, ch2_name in combinations(channel_names, 2):
         pair, reverse = f"__{ch1_name}__{ch2_name}", f"__{ch2_name}__{ch1_name}"
         for key in [key for key in features if key.endswith(pair)]:
             feature = key.removesuffix(pair)
             if feature + reverse not in features:
-                swapped = feature[:-1] + {"1": "2", "2": "1"}[feature[-1]]
+                swapped = (
+                    feature[:-1] + {"1": "2", "2": "1"}[feature[-1]]
+                    if feature[-1] in ("1", "2")
+                    else feature
+                )
                 features[feature + reverse] = features[swapped + pair]
     return features
 

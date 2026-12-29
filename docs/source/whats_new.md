@@ -1,7 +1,25 @@
 # What's New
 
-Brieflow 1.5.2 is the release these docs describe.
+Brieflow 1.5.3 is the release these docs describe.
 Each release's full list of changes, with the pull request behind each, is in its [release notes](https://github.com/cheeseman-lab/brieflow/releases).
+
+## 1.5.3
+
+Faster `cp_measure` feature extraction, `mozzarellm` installed by default, and pipeline fixes; the [1.5.3 release notes](https://github.com/cheeseman-lab/brieflow/releases/tag/v1.5.3) list every change.
+
+### Main changes
+
+- **Faster `cp_measure` feature extraction.** `cp_method: cp_measure` now runs on `cp-measure` 0.5.0 with the batched numba featurizer, including `correlation_overlap` (`Overlap`, `K1`, `K2`) for parity with `cp_emulator`.
+- **MozzareLLM in every install.** `mozzarellm` (`v0.3.1`) and `python-dotenv` are now core dependencies instead of an optional extra; no separate `.[mozzarellm]` install step is needed.
+- **MozzareLLM adapter improvements.** Passes screen control prefixes through to MozzareLLM, quarantines unparsable trace files before resuming, seeds the local cache when re-running, and supports keyless dry-run cost estimation in `7_analyze.py`.
+- **SBS base-calling precision and sparse-tile guards.** Keeps base-calling intensities floating-point instead of truncating to integers, and guards median correction when a tile has too few cells to fit a well-conditioned correction matrix.
+- **Montage filenames for any gene symbol.** Montage input matching no longer splits gene symbols containing `G-`.
+- **Underscores in channel names.** AnnData feature metadata parsing handles channel names containing underscores in both single-cell and cluster tables.
+- **Pipeline stats for OME-Zarr.** The pipeline statistics summary handles OME-Zarr and nested plate directory layouts.
+
+### Upgrading from 1.5.2
+
+Update the conda environment from `brieflow/` (`uv pip install -e .`), since `cp-measure` updates to 0.5.0 and `mozzarellm` `v0.3.1` is now a core dependency.
 
 ## 1.5.2
 

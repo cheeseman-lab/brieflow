@@ -24,6 +24,7 @@ result = run_mozzarellm(
     n_features=snakemake.params.n_features,
     fdr_threshold=snakemake.params.fdr_threshold,
     cache_dir=snakemake.params.cache_dir,
+    control_prefix=snakemake.params.control_key,
     max_tokens=snakemake.params.max_tokens,
     max_workers=snakemake.params.max_workers,
     screen_name=snakemake.params.screen_name,

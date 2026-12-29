@@ -45,34 +45,38 @@ def get_preprocess_stats(config, sbs_tiff_dirs=None, phenotype_tiff_dirs=None):
     sbs_input_count = len(sbs_samples)
     phenotype_input_count = len(phenotype_samples)
 
-    # Build list of SBS tiff directories
+    # Build list of SBS and phenotype image directories
     root_fp = Path(config["all"]["root_fp"])
     if sbs_tiff_dirs is None:
+        sbs_zarr_dir = root_fp / "preprocess" / "sbs"
         sbs_tiff_dirs = [root_fp / "preprocess" / "images" / "sbs"]
     else:
+        sbs_zarr_dir = None
         sbs_tiff_dirs = [Path(d) for d in sbs_tiff_dirs]
 
-    # Build list of phenotype tiff directories
     if phenotype_tiff_dirs is None:
+        phenotype_zarr_dir = root_fp / "preprocess" / "phenotype"
         phenotype_tiff_dirs = [root_fp / "preprocess" / "images" / "phenotype"]
     else:
+        phenotype_zarr_dir = None
         phenotype_tiff_dirs = [Path(d) for d in phenotype_tiff_dirs]
 
-    # Count TIFF files across all SBS directories
-    sbs_tiff_count = 0
-    for d in sbs_tiff_dirs:
-        if d.exists():
-            sbs_tiff_count += len(list(d.glob("**/*.tiff")))
+    # Count tiles from OME-Zarr stores when present, otherwise fall back to TIFFs
+    sbs_tile_count = _count_zarr_tiles(sbs_zarr_dir)
+    if sbs_tile_count == 0:
+        for d in sbs_tiff_dirs:
+            if d.exists():
+                sbs_tile_count += len(list(d.glob("**/*.tiff")))
 
-    # Count TIFF files across all phenotype directories
-    phenotype_tiff_count = 0
-    for d in phenotype_tiff_dirs:
-        if d.exists():
-            phenotype_tiff_count += len(list(d.glob("**/*.tiff")))
+    phenotype_tile_count = _count_zarr_tiles(phenotype_zarr_dir)
+    if phenotype_tile_count == 0:
+        for d in phenotype_tiff_dirs:
+            if d.exists():
+                phenotype_tile_count += len(list(d.glob("**/*.tiff")))
 
     return {
-        "sbs_tiles": sbs_tiff_count,
-        "phenotype_tiles": phenotype_tiff_count,
+        "sbs_tiles": sbs_tile_count,
+        "phenotype_tiles": phenotype_tile_count,
         "nd2_files": sbs_input_count + phenotype_input_count,
     }
 
@@ -90,9 +94,10 @@ def get_sbs_stats(config):
     root_fp = Path(config["all"]["root_fp"])
     sbs_eval_dir = root_fp / "sbs" / "eval"
 
-    # Load mapping overview data (contains all needed metrics)
-    mapping_overview_files = list(
-        sbs_eval_dir.glob("**/mapping/*__mapping_overview.tsv")
+    # Load mapping overview data (supports both nested plate and flat layouts)
+    mapping_overview_files = sorted(
+        set(sbs_eval_dir.glob("mapping/*/mapping_overview.tsv"))
+        | set(sbs_eval_dir.glob("**/mapping/*__mapping_overview.tsv"))
     )
 
     # Initialize metrics
@@ -153,8 +158,11 @@ def get_phenotype_stats(config):
     # Initialize the total cells counter
     total_cells = 0
 
-    # Find all segmentation overview files
-    seg_overview_files = list(phenotype_eval_dir.glob("*__segmentation_overview.tsv"))
+    # Find all segmentation overview files (nested plate and flat layouts)
+    seg_overview_files = sorted(
+        set(phenotype_eval_dir.glob("*/segmentation_overview.tsv"))
+        | set(phenotype_eval_dir.glob("*__segmentation_overview.tsv"))
+    )
 
     if seg_overview_files:
         # Combine all segmentation overview files
@@ -173,17 +181,16 @@ def get_phenotype_stats(config):
             else:
                 total_cells = 0
 
-    # Get feature count by reading column names from a sample parquet file
-    # without loading the entire file into memory
+    # Read schema from the first non-empty parquet file without walking the full tree
     feature_count = 0
-    sample_parquet_files = list(
-        phenotype_parquet_dir.glob("**/*__phenotype_cp.parquet")
-    )
+    parquet_candidates = phenotype_parquet_dir.glob("*/*/*/*/phenotype_cp.parquet")
+    parquet_schema = _first_populated_parquet_schema(parquet_candidates)
+    if parquet_schema is None:
+        parquet_schema = _first_populated_parquet_schema(
+            phenotype_parquet_dir.glob("**/*__phenotype_cp.parquet")
+        )
 
-    if sample_parquet_files:
-        # Get just the schema (column names) from the first parquet file
-        parquet_file = sample_parquet_files[0]
-        parquet_schema = pq.read_schema(parquet_file)
+    if parquet_schema is not None:
         all_columns = parquet_schema.names
 
         # Calculate feature count by subtracting metadata columns
@@ -919,3 +926,35 @@ def get_all_stats(
         print(f"Report saved to {output_fp}")
 
     return stats
+
+
+def _count_zarr_tiles(modality_dir):
+    """Count OME-Zarr image tiles across plate stores under a preprocess directory."""
+    if modality_dir is None or not modality_dir.exists():
+        return 0
+    count = 0
+    for plate_zarr in sorted(modality_dir.glob("image_*.zarr")):
+        for well_meta in plate_zarr.glob("*/*/zarr.json"):
+            try:
+                meta = json.loads(well_meta.read_text(encoding="utf-8"))
+                count += len(
+                    meta.get("attributes", {})
+                    .get("ome", {})
+                    .get("well", {})
+                    .get("images", [])
+                )
+            except (OSError, json.JSONDecodeError):
+                continue
+    return count
+
+
+def _first_populated_parquet_schema(paths):
+    """Return the schema of the first phenotype parquet that contains cell features."""
+    fallback = None
+    for path in paths:
+        schema = pq.read_schema(path)
+        if "label" in schema.names:
+            return schema
+        if fallback is None:
+            fallback = schema
+    return fallback

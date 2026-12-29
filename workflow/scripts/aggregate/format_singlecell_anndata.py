@@ -156,23 +156,30 @@ obs["cell_uid"] = (
 obs = obs.set_index("cell_uid")
 print(f"Set obs index to cell_uid (e.g. {obs.index[0]})")
 
-# Build var with structured metadata parsed from feature names
-# Feature names follow the pattern: {compartment}_{channel}_{feature_type}
-# e.g. nucleus_DAPI_mean, cytoplasm_zernike_9_1, cell_area
-channel_names_upper = [c.upper() for c in channel_names]
+# Match longest channel name first so names containing "_" resolve cleanly
+channels_by_len = sorted(channel_names, key=len, reverse=True)
 
 
 def parse_feature_name(name):
-    parts = name.split("_")
+    parts = name.split("_", 1)
     compartment = parts[0] if parts[0] in ("nucleus", "cytoplasm", "cell") else None
     channel = None
     feature_type = name
     if compartment and len(parts) > 1:
-        if parts[1].upper() in channel_names_upper:
-            channel = parts[1]
-            feature_type = "_".join(parts[2:]) if len(parts) > 2 else ""
-        else:
-            feature_type = "_".join(parts[1:])
+        rest = parts[1]
+        rest_upper = rest.upper()
+        for ch in channels_by_len:
+            ch_upper = ch.upper()
+            if rest_upper == ch_upper:
+                channel = rest
+                feature_type = ""
+                break
+            if rest_upper.startswith(ch_upper + "_"):
+                channel = rest[: len(ch)]
+                feature_type = rest[len(ch) + 1 :]
+                break
+        if channel is None:
+            feature_type = rest
     return compartment, channel, feature_type
 
 

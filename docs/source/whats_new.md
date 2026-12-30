@@ -16,6 +16,7 @@ Faster `cp_measure` feature extraction, `mozzarellm` installed by default, and p
 - **Montage filenames for any gene symbol.** Montage input matching no longer splits gene symbols containing `G-`.
 - **Underscores in channel names.** AnnData feature metadata parsing handles channel names containing underscores in both single-cell and cluster tables.
 - **Pipeline stats for OME-Zarr.** The pipeline statistics summary handles OME-Zarr and nested plate directory layouts.
+- **Faster cluster benchmarking.** `benchmark_clusters` caches identical Fisher contingency tables and computes STRING pair enrichment in linear time, producing identical CORUM/KEGG/STRING outputs >100× faster on genome-wide screens.
 
 ### Upgrading from 1.5.2
 

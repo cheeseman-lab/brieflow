@@ -17,6 +17,7 @@ Key functions:
     - save_json_results: Export data with type-safe JSON serialization.
 """
 
+from collections import Counter, defaultdict
 import json
 
 import pandas as pd
@@ -375,20 +376,37 @@ def calculate_group_enrichment(
         if cluster in cluster_ids
     }
 
+    # Invert gene->group index and cache Fisher p-values by contingency tuple
+    group_ids = list(group_to_genes.keys())
+    group_sizes = [len(group_to_genes[g]) for g in group_ids]
+    gene_to_groups = defaultdict(list)
+    for gidx, group_id in enumerate(group_ids):
+        for gene in group_to_genes[group_id]:
+            gene_to_groups[gene].append(gidx)
+
+    n_background = len(background_genes)
+    n_groups = len(group_ids)
+    fisher_cache = {}
+
     enriched_rows = []
     for cluster_id, cluster_genes in cluster_to_genes.items():
+        c_size = len(cluster_genes)
+        overlap_counts = Counter()
+        for gene in cluster_genes:
+            for gidx in gene_to_groups.get(gene, ()):
+                overlap_counts[gidx] += 1
+
         pvals = []
-        group_ids = list(group_to_genes.keys())
-
-        for group_id in group_ids:
-            group_genes = group_to_genes[group_id]
-            a = len(cluster_genes & group_genes)
-            b = len(group_genes) - a
-            c = len(cluster_genes) - a
-            d = len(background_genes) - (a + b + c)
-
-            contingency = [[a, b], [c, d]]
-            _, p = fisher_exact(contingency)
+        for gidx in range(n_groups):
+            a = overlap_counts.get(gidx, 0)
+            b = group_sizes[gidx] - a
+            c = c_size - a
+            d = n_background - (a + b + c)
+            key = (a, b, c, d)
+            p = fisher_cache.get(key)
+            if p is None:
+                _, p = fisher_exact([[a, b], [c, d]])
+                fisher_cache[key] = p
             pvals.append(p)
 
         # BH correction for each cluster individually
@@ -457,8 +475,12 @@ def calculate_pair_enrichment(
     positive_pairs = set()
     gene_to_complex = {}  # For adjusted precision
 
-    for pair_id, pair in pair_benchmark.groupby("pair"):
-        genes = pair["gene_name"].unique()
+    pair_groups = defaultdict(list)
+    for pair_id, gene in zip(pair_benchmark["pair"], pair_benchmark["gene_name"]):
+        pair_groups[pair_id].append(gene)
+
+    for pair_id, raw_genes in pair_groups.items():
+        genes = list(dict.fromkeys(raw_genes))
 
         # Track which complex each gene belongs to
         if adjust_precision:
@@ -468,8 +490,8 @@ def calculate_pair_enrichment(
         # Create all gene pairs within this complex
         for i in range(len(genes)):
             for j in range(i + 1, len(genes)):
-                gene_pair = tuple(sorted([genes[i], genes[j]]))
-                positive_pairs.add(gene_pair)
+                g1, g2 = genes[i], genes[j]
+                positive_pairs.add((g1, g2) if g1 <= g2 else (g2, g1))
 
     # Get a set of all genes that belong to any complex
     genes_in_complexes = set(gene_to_complex.keys()) if adjust_precision else set()
@@ -501,81 +523,122 @@ def calculate_pair_enrichment(
     # Initialize per-cluster metrics if requested
     cluster_metrics = {} if return_cluster_details else None
 
-    # Count all gene pairs within the same cluster
-    for cluster_id, cluster_genes in cluster_df.groupby("cluster")[
-        perturbation_col_name
-    ]:
-        cluster_tp = 0
-        cluster_fp = 0
-        cluster_adjusted_fp = 0
+    # Fast O(|positive_pairs| + |clusters|) path when genes are unique and adjust_precision is False
+    if (
+        not adjust_precision
+        and not cluster_df[perturbation_col_name].duplicated().any()
+    ):
+        cluster_tp_counts = Counter()
+        cluster_fn_counts = Counter()
+        for gene_a, gene_b in positive_pairs:
+            cluster_a = gene_to_cluster.get(gene_a)
+            cluster_b = gene_to_cluster.get(gene_b)
+            if cluster_a is None or cluster_b is None:
+                continue
+            if cluster_a == cluster_b:
+                true_positives += 1
+                cluster_tp_counts[cluster_a] += 1
+            else:
+                false_negatives += 1
+                if return_cluster_details:
+                    cluster_fn_counts[cluster_a] += 1
+                    cluster_fn_counts[cluster_b] += 1
 
-        genes = list(cluster_genes)
-        # Generate all pairs within this cluster
-        for i in range(len(genes)):
-            for j in range(i + 1, len(genes)):
-                gene_pair = tuple(sorted([genes[i], genes[j]]))
-
-                # Check if this is a true positive
-                if gene_pair in positive_pairs:
-                    true_positives += 1
-                    cluster_tp += 1
-                else:
-                    # Standard false positive count
-                    false_positives += 1
-                    cluster_fp += 1
-
-                    # For adjusted precision calculation
-                    if adjust_precision:
-                        gene_a, gene_b = gene_pair
-
-                        # Only count as false positive if both genes are in the benchmark set but in different complexes
-                        if (
-                            gene_a in genes_in_complexes
-                            and gene_b in genes_in_complexes
-                            and gene_to_complex.get(gene_a)
-                            != gene_to_complex.get(gene_b)
-                        ):
-                            adjusted_false_positives += 1
-                            cluster_adjusted_fp += 1
-
-        if return_cluster_details:
-            # Store cluster-specific metrics
-            cluster_metrics[cluster_id] = {
-                "true_positives": cluster_tp,
-                "false_positives": cluster_fp,
-                "adjusted_false_positives": cluster_adjusted_fp,
-                "cluster_size": len(genes),
-                "total_pairs": len(genes) * (len(genes) - 1) // 2,
-                "precision": cluster_tp / (cluster_tp + cluster_fp)
-                if (cluster_tp + cluster_fp) > 0
-                else 0,
-                "adjusted_precision": cluster_tp / (cluster_tp + cluster_adjusted_fp)
-                if (cluster_tp + cluster_adjusted_fp) > 0
-                else 0,
-            }
-
-    # Count false negatives (known pairs in different clusters)
-    for gene_pair in positive_pairs:
-        gene_a, gene_b = gene_pair
-        if gene_a not in gene_to_cluster or gene_b not in gene_to_cluster:
-            continue
-        if gene_to_cluster[gene_a] != gene_to_cluster[gene_b]:
-            false_negatives += 1
-
-            # Add to cluster metrics for the appropriate clusters
+        for cluster_id, size in cluster_df.groupby("cluster").size().items():
+            total_pairs = int(size) * (int(size) - 1) // 2
+            cluster_tp = cluster_tp_counts[cluster_id]
+            cluster_fp = total_pairs - cluster_tp
+            false_positives += cluster_fp
             if return_cluster_details:
-                cluster_a = gene_to_cluster[gene_a]
-                cluster_b = gene_to_cluster[gene_b]
+                cluster_metrics[cluster_id] = {
+                    "true_positives": cluster_tp,
+                    "false_positives": cluster_fp,
+                    "adjusted_false_positives": 0,
+                    "false_negatives": cluster_fn_counts[cluster_id],
+                    "cluster_size": int(size),
+                    "total_pairs": total_pairs,
+                    "precision": cluster_tp / (cluster_tp + cluster_fp)
+                    if (cluster_tp + cluster_fp) > 0
+                    else 0,
+                    "adjusted_precision": 1.0 if cluster_tp > 0 else 0,
+                }
+    else:
+        # Count all gene pairs within the same cluster
+        for cluster_id, cluster_genes in cluster_df.groupby("cluster")[
+            perturbation_col_name
+        ]:
+            cluster_tp = 0
+            cluster_fp = 0
+            cluster_adjusted_fp = 0
 
-                if cluster_a in cluster_metrics:
-                    if "false_negatives" not in cluster_metrics[cluster_a]:
-                        cluster_metrics[cluster_a]["false_negatives"] = 0
-                    cluster_metrics[cluster_a]["false_negatives"] += 1
+            genes = list(cluster_genes)
+            # Generate all pairs within this cluster
+            for i in range(len(genes)):
+                for j in range(i + 1, len(genes)):
+                    gene_pair = tuple(sorted([genes[i], genes[j]]))
 
-                if cluster_b in cluster_metrics and cluster_b != cluster_a:
-                    if "false_negatives" not in cluster_metrics[cluster_b]:
-                        cluster_metrics[cluster_b]["false_negatives"] = 0
-                    cluster_metrics[cluster_b]["false_negatives"] += 1
+                    # Check if this is a true positive
+                    if gene_pair in positive_pairs:
+                        true_positives += 1
+                        cluster_tp += 1
+                    else:
+                        # Standard false positive count
+                        false_positives += 1
+                        cluster_fp += 1
+
+                        # For adjusted precision calculation
+                        if adjust_precision:
+                            gene_a, gene_b = gene_pair
+
+                            # Only count as false positive if both genes are in the benchmark set but in different complexes
+                            if (
+                                gene_a in genes_in_complexes
+                                and gene_b in genes_in_complexes
+                                and gene_to_complex.get(gene_a)
+                                != gene_to_complex.get(gene_b)
+                            ):
+                                adjusted_false_positives += 1
+                                cluster_adjusted_fp += 1
+
+            if return_cluster_details:
+                # Store cluster-specific metrics
+                cluster_metrics[cluster_id] = {
+                    "true_positives": cluster_tp,
+                    "false_positives": cluster_fp,
+                    "adjusted_false_positives": cluster_adjusted_fp,
+                    "cluster_size": len(genes),
+                    "total_pairs": len(genes) * (len(genes) - 1) // 2,
+                    "precision": cluster_tp / (cluster_tp + cluster_fp)
+                    if (cluster_tp + cluster_fp) > 0
+                    else 0,
+                    "adjusted_precision": cluster_tp
+                    / (cluster_tp + cluster_adjusted_fp)
+                    if (cluster_tp + cluster_adjusted_fp) > 0
+                    else 0,
+                }
+
+        # Count false negatives (known pairs in different clusters)
+        for gene_pair in positive_pairs:
+            gene_a, gene_b = gene_pair
+            if gene_a not in gene_to_cluster or gene_b not in gene_to_cluster:
+                continue
+            if gene_to_cluster[gene_a] != gene_to_cluster[gene_b]:
+                false_negatives += 1
+
+                # Add to cluster metrics for the appropriate clusters
+                if return_cluster_details:
+                    cluster_a = gene_to_cluster[gene_a]
+                    cluster_b = gene_to_cluster[gene_b]
+
+                    if cluster_a in cluster_metrics:
+                        if "false_negatives" not in cluster_metrics[cluster_a]:
+                            cluster_metrics[cluster_a]["false_negatives"] = 0
+                        cluster_metrics[cluster_a]["false_negatives"] += 1
+
+                    if cluster_b in cluster_metrics and cluster_b != cluster_a:
+                        if "false_negatives" not in cluster_metrics[cluster_b]:
+                            cluster_metrics[cluster_b]["false_negatives"] = 0
+                        cluster_metrics[cluster_b]["false_negatives"] += 1
 
     # Calculate precision and recall
     standard_precision = (

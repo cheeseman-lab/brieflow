@@ -6,7 +6,7 @@ project = "brieflow"
 copyright = "2025, Matteo Di Bernardo, Roshan Kern"
 author = "Matteo Di Bernardo, Roshan Kern"
 version = "1.5"
-release = "1.5.2"
+release = "1.5.3"
 
 # -- General configuration ---------------------------------------------------
 
